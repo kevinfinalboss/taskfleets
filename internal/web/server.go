@@ -20,6 +20,7 @@ import (
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
 	"github.com/kevinfinalboss/taskfleets/internal/config"
+	"github.com/kevinfinalboss/taskfleets/internal/controller"
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
 	"github.com/kevinfinalboss/taskfleets/internal/params"
 )
@@ -46,9 +47,15 @@ type Server struct {
 
 	// Reader reads Secrets straight from the API server, uncached.
 	Reader client.Reader
+	// Choices lists the choices of params with choicesFrom; nil turns them
+	// off.
+	Choices ChoiceLister
 	// TokenNamespace holds the Secret with API token hashes: the namespace
 	// taskfleets runs in. Empty turns API tokens off.
 	TokenNamespace string
+
+	// Audit keeps what people did, for the audit page. Optional.
+	Audit *AuditLog
 
 	// UI overrides the embedded frontend; tests use it.
 	UI fs.FS
@@ -69,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/runbooks", s.authed(s.listRunbooks))
 	mux.Handle("GET /api/runbooks/{ns}/{name}", s.authed(s.getRunbook))
 	mux.Handle("POST /api/runbooks/{ns}/{name}/runs", s.authed(s.startRun))
+	mux.Handle("GET /api/runbooks/{ns}/{name}/params/{param}/choices", s.authed(s.paramChoices))
 	mux.Handle("GET /api/runs", s.authed(s.listRuns))
 	mux.Handle("GET /api/runs/{ns}/{name}", s.authed(s.getRun))
 	mux.Handle("POST /api/runs/{ns}/{name}/rerun", s.authed(s.rerun))
@@ -85,13 +93,20 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/tokens/{id}", s.authed(s.deleteToken))
 	mux.Handle("GET /api/webhooks", s.authed(s.listWebhooks))
 	mux.Handle("POST /api/webhooks/{ns}/{name}/token", s.authed(s.newWebhookToken))
+	mux.Handle("POST /api/projects/{ns}/webhooks", s.authed(s.createWebhook))
+	mux.Handle("GET /api/webhooks/{ns}/{name}/source", s.authed(s.getWebhookSource))
+	mux.Handle("PUT /api/webhooks/{ns}/{name}/source", s.authed(s.saveWebhookSource))
+	mux.Handle("DELETE /api/webhooks/{ns}/{name}", s.authed(s.deleteWebhook))
+	mux.Handle("POST /api/webhooks/{ns}/{name}/suspend", s.authed(s.suspendWebhook(true)))
+	mux.Handle("POST /api/webhooks/{ns}/{name}/resume", s.authed(s.suspendWebhook(false)))
 	mux.HandleFunc("POST /hooks/{ns}/{name}", s.callHook)
+	mux.Handle("GET /api/audit", s.authed(s.listAudit))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "no such API endpoint")
 	})
 
 	mux.Handle("/", s.ui())
-	return securityHeaders(sameOrigin(mux))
+	return securityHeaders(sameOrigin(s.withAudit(mux)))
 }
 
 // Start serves until ctx ends. It satisfies manager.Runnable, so the server
@@ -125,6 +140,8 @@ type meResponse struct {
 	Demo bool        `json:"demo"`
 	// Tokens says whether the user can make API tokens.
 	Tokens bool `json:"tokens"`
+	// Audit says whether the user can read some of the audit log.
+	Audit bool `json:"audit"`
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +150,8 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "log in to continue")
 		return
 	}
-	writeJSON(w, http.StatusOK, meResponse{User: user.Name, Role: user.Role, Demo: s.Auth.Demo, Tokens: s.tokensEnabled()})
+	writeJSON(w, http.StatusOK, meResponse{User: user.Name, Role: user.Role, Demo: s.Auth.Demo, Tokens: s.tokensEnabled(),
+		Audit: s.Audit != nil && s.canAudit(user)})
 }
 
 type loginRequest struct {
@@ -240,11 +258,12 @@ type RunbookDetail struct {
 	Env      []tfv1.EnvVar    `json:"env"`
 	Webhooks []WebhookSummary `json:"webhooks"`
 
-	Approval  *tfv1.ApprovalPolicy `json:"approval,omitempty"`
-	Notify    []tfv1.Notification  `json:"notify"`
-	Schedules []ScheduleSummary    `json:"schedules"`
-	CanRun    bool                 `json:"canRun"`
-	CanEdit   bool                 `json:"canEdit"`
+	Approval    *tfv1.ApprovalPolicy `json:"approval,omitempty"`
+	Concurrency *tfv1.Concurrency    `json:"concurrency,omitempty"`
+	Notify      []tfv1.Notification  `json:"notify"`
+	Schedules   []ScheduleSummary    `json:"schedules"`
+	CanRun      bool                 `json:"canRun"`
+	CanEdit     bool                 `json:"canEdit"`
 	// Git says where the runbook lives, when it is synced.
 	Git *RunbookGit `json:"git,omitempty"`
 }
@@ -309,6 +328,7 @@ func (s *Server) getRunbook(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := RunbookDetail{
 		Approval:           rb.Spec.Approval,
+		Concurrency:        rb.Spec.Concurrency,
 		Notify:             notifyRules,
 		Schedules:          schedules,
 		CanRun:             role.CanRun(),
@@ -484,9 +504,24 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, rb *tfv1.Runbook
 		return
 	}
 	run, secrets, err := newRun(rb, values, secrets, userOf(r).Name, "")
+	if err == nil {
+		err = s.checkDynamicChoices(r.Context(), rb, values)
+	}
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
+	}
+	if c := rb.Spec.Concurrency; c != nil && c.Policy == tfv1.RunsForbid {
+		// the controller would fail it at once; say so now instead
+		blocker, err := controller.Blocker(r.Context(), s.Client, rb, run)
+		if err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+		if blocker != nil {
+			writeError(w, http.StatusConflict, "run "+blocker.Name+" of this runbook is still going, and it runs one at a time")
+			return
+		}
 	}
 	if err := s.save(r.Context(), run, secrets); err != nil {
 		writeInternal(w, r, err)

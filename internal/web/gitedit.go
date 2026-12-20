@@ -101,6 +101,8 @@ type SaveResponse struct {
 	PullRequest *tfv1.PullRequest `json:"pullRequest,omitempty"`
 	// Runbook is set when the change went straight to the cluster.
 	Runbook *startResponse `json:"runbook,omitempty"`
+	// Webhook is set when a webhook went straight to the cluster.
+	Webhook *startResponse `json:"webhook,omitempty"`
 }
 
 func (s *Server) canEdit(r *http.Request, namespace, folder string) bool {
@@ -371,8 +373,14 @@ func (s *Server) checkFile(w http.ResponseWriter, r *http.Request, gs *tfv1.GitS
 	problems := parsed.Problems
 	for _, obj := range parsed.Objects {
 		folder := ""
-		if rb, ok := obj.(*tfv1.Runbook); ok {
-			folder = rb.Spec.Folder
+		switch o := obj.(type) {
+		case *tfv1.Runbook:
+			folder = o.Spec.Folder
+		case *tfv1.Webhook:
+			var rb tfv1.Runbook
+			if err := s.Client.Get(r.Context(), client.ObjectKey{Namespace: gs.Namespace, Name: o.Spec.RunbookRef}, &rb); err == nil {
+				folder = rb.Spec.Folder
+			}
 		}
 		if !s.canEdit(r, gs.Namespace, folder) {
 			problems = append(problems, tfv1.SyncProblem{Path: file, Object: objKey(obj),

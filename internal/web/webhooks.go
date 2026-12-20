@@ -257,6 +257,9 @@ func (s *Server) callHook(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		run, _, err := newRun(&rb, values, nil, "webhook:"+wh.Name, "webhook "+wh.Name)
+		if err == nil {
+			err = s.checkDynamicChoices(r.Context(), &rb, values)
+		}
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("item %d: %v", i, err))
 			continue

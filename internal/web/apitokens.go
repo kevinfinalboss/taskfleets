@@ -16,6 +16,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/kevinfinalboss/taskfleets/internal/config"
+	"github.com/kevinfinalboss/taskfleets/internal/executor"
 	"github.com/kevinfinalboss/taskfleets/internal/tokens"
 )
 
@@ -101,7 +102,7 @@ func (s *Server) writeTokens(ctx context.Context, sec *corev1.Secret, recs map[s
 		return s.Client.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: TokensSecret, Namespace: s.TokenNamespace,
-				Labels: map[string]string{"app.kubernetes.io/managed-by": "taskfleets"},
+				Labels: map[string]string{executor.LabelManagedBy: executor.ManagedBy},
 			},
 			Type: corev1.SecretTypeOpaque,
 			Data: data,

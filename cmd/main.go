@@ -106,6 +106,7 @@ func main() {
 	var metricsAddr string
 	var runnerImage string
 	var toolsImage string
+	var logArchiveURL string
 	var demo bool
 	var webAddr string
 	var adminUser string
@@ -140,6 +141,8 @@ func main() {
 	flag.StringVar(&toolsImage, "tools-image", "",
 		"Image with the taskfleets binary, copied into each step's pod to hide secrets in the logs and collect "+
 			"outputs. Defaults to the controller's own image; set to none to run steps without it.")
+	flag.StringVar(&logArchiveURL, "log-archive-url", "",
+		"VictoriaLogs URL, such as http://victoria-logs.monitoring:9428, to read the logs of runs whose pods are gone.")
 	flag.StringVar(&webAddr, "web-bind-address", ":8080",
 		"Address the web UI and API listen on. Set to 0 to turn them off.")
 	flag.StringVar(&adminUser, "admin-username", "admin",
@@ -297,7 +300,11 @@ func main() {
 			setupLog.Error(err, "Failed to create the Kubernetes client")
 			os.Exit(1)
 		}
-		logs = &web.PodLogs{Client: mgr.GetClient(), Clientset: clientset}
+		podLogs := &web.PodLogs{Client: mgr.GetClient(), Clientset: clientset}
+		if logArchiveURL != "" {
+			podLogs.Archive = &web.VictoriaLogs{URL: logArchiveURL}
+		}
+		logs = podLogs
 	}
 
 	cfg, err := config.Load(configPath)
@@ -331,6 +338,16 @@ func main() {
 			Client: mgr.GetClient(), Auth: auth, Access: cfg, Logs: logs, Addr: webAddr,
 			Reader: mgr.GetAPIReader(), TokenNamespace: os.Getenv("POD_NAMESPACE"),
 		}
+		if !demo {
+			server.Choices = &web.ImpersonatingLister{Config: mgr.GetConfig()}
+			if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
+				server.Audit = web.NewAuditLog(mgr.GetClient(), mgr.GetAPIReader(), ns)
+				if err := mgr.Add(server.Audit); err != nil {
+					setupLog.Error(err, "Failed to add the audit log")
+					os.Exit(1)
+				}
+			}
+		}
 		if githubApp != nil {
 			server.GitHub = githubApp
 		}
@@ -346,6 +363,7 @@ func main() {
 		PollInterval: pollInterval,
 		Recorder:     mgr.GetEventRecorder("taskfleets"),
 		Notifier:     notifier,
+		APIReader:    mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "run")
 		os.Exit(1)

@@ -1,13 +1,16 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
@@ -267,4 +270,75 @@ func TestWebhookTokenFromTheUI(t *testing.T) {
 
 func sorted(s []string) []string {
 	return slices.Sorted(slices.Values(s))
+}
+
+func TestForbidRefusesASecondRunUpFront(t *testing.T) {
+	rb := runbook()
+	rb.Spec.Concurrency = &tfv1.Concurrency{Policy: tfv1.RunsForbid}
+	going := &tfv1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "hello-1", Namespace: "ops"},
+		Spec:       tfv1.RunSpec{RunbookRef: "hello", Params: map[string]string{"who": "a"}},
+		Status:     tfv1.RunStatus{Phase: tfv1.RunRunning, JobName: "hello-1"},
+	}
+	h := newHarness(t, false, rb, going)
+	h.login()
+	res, body := h.do("POST", "/api/runbooks/ops/hello/runs", `{"params":{"who":"b"}}`)
+	if res.StatusCode != 409 || !strings.Contains(body, "hello-1") {
+		t.Fatalf("got %d %s", res.StatusCode, body)
+	}
+}
+
+type fakeLister struct {
+	calls []string
+	names map[string][]string // namespace -> names
+}
+
+func (f *fakeLister) Names(_ context.Context, sa string, gvr schema.GroupVersionResource, ns, sel string) ([]string, error) {
+	f.calls = append(f.calls, sa+" "+gvr.String()+" "+ns+" "+sel)
+	if n, ok := f.names[ns]; ok {
+		return n, nil
+	}
+	return nil, errors.New("forbidden")
+}
+
+func pickerRunbook() *tfv1.Runbook {
+	rb := runbook()
+	rb.Spec.ServiceAccountName = "restarter"
+	rb.Spec.Params = []tfv1.Param{
+		{Name: "namespace", Type: tfv1.ParamChoice, Choices: []string{"apps", "db"}, Required: true},
+		{Name: "deployment", Type: tfv1.ParamChoice, Required: true, ChoicesFrom: &tfv1.ChoicesFrom{
+			Kubernetes: &tfv1.KubernetesChoices{APIVersion: "apps/v1", Resource: "deployments", Namespace: "$(params.namespace)"},
+		}},
+	}
+	return rb
+}
+
+func TestDynamicChoices(t *testing.T) {
+	h := newHarness(t, false, pickerRunbook())
+	lister := &fakeLister{names: map[string][]string{"apps": {"api", "web"}}}
+	h.server.Choices = lister
+	h.login()
+
+	_, body := h.do("GET", "/api/runbooks/ops/hello/params/deployment/choices", "")
+	if !strings.Contains(body, `"waiting":"namespace"`) {
+		t.Errorf("without a namespace: %s", body)
+	}
+	res, body := h.do("GET", "/api/runbooks/ops/hello/params/deployment/choices?namespace=apps", "")
+	if res.StatusCode != 200 || !strings.Contains(body, `"choices":["api","web"]`) {
+		t.Fatalf("choices: %d %s", res.StatusCode, body)
+	}
+	if lister.calls[0] != "ops/restarter apps/v1, Resource=deployments apps " {
+		t.Errorf("listed %q", lister.calls[0])
+	}
+	if res, _ := h.do("GET", "/api/runbooks/ops/hello/params/deployment/choices?namespace=db", ""); res.StatusCode != 502 {
+		t.Errorf("forbidden namespace: %d", res.StatusCode)
+	}
+
+	res, body = h.do("POST", "/api/runbooks/ops/hello/runs", `{"params":{"namespace":"apps","deployment":"evil"}}`)
+	if res.StatusCode != 422 || !strings.Contains(body, `is not one of the choices`) {
+		t.Errorf("bad value: %d %s", res.StatusCode, body)
+	}
+	if res, body := h.do("POST", "/api/runbooks/ops/hello/runs", `{"params":{"namespace":"apps","deployment":"web"}}`); res.StatusCode != 201 {
+		t.Errorf("good value: %d %s", res.StatusCode, body)
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
+	"github.com/kevinfinalboss/taskfleets/internal/executor"
 )
 
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=create
@@ -91,7 +92,7 @@ func secretFor(run *tfv1.Run, values map[string]string) *corev1.Secret {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      run.Spec.SecretParams.SecretName,
 			Namespace: run.Namespace,
-			Labels:    map[string]string{"taskfleets.com/run": run.Name, "app.kubernetes.io/managed-by": "taskfleets"},
+			Labels:    map[string]string{"taskfleets.com/run": run.Name, executor.LabelManagedBy: executor.ManagedBy},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: tfv1.GroupVersion.String(), Kind: "Run", Name: run.Name, UID: run.UID,
 			}},

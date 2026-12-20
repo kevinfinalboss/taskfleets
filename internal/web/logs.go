@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
@@ -137,6 +138,44 @@ type PodLogs struct {
 	Clientset kubernetes.Interface
 	// Wait is how often to check for a pod that has not started yet.
 	Wait time.Duration
+	// Archive has the logs of pods that are gone. Optional.
+	Archive LogArchive
+}
+
+// archived reads a gone pod's logs from the archive, or says they are gone.
+func (p *PodLogs) archived(ctx context.Context, run *tfv1.Run, step, pod string, emit func(string)) error {
+	if p.Archive == nil {
+		return ErrLogsGone
+	}
+	from, to := run.CreationTimestamp.Time, time.Now()
+	for _, st := range viewSteps(run) {
+		if st.Name != step {
+			continue
+		}
+		if st.StartTime != nil {
+			from = st.StartTime.Time
+		}
+		if st.CompletionTime != nil {
+			to = st.CompletionTime.Time
+		}
+	}
+	if run.Status.CompletionTime != nil && to.After(run.Status.CompletionTime.Time) {
+		to = run.Status.CompletionTime.Time
+	}
+	// clocks and shipping lag a little
+	lines, err := p.Archive.Lines(ctx, run.Namespace, pod, from.Add(-5*time.Minute), to.Add(10*time.Minute))
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "reading archived logs", "run", run.Name, "pod", pod)
+		return ErrLogsGone
+	}
+	if len(lines) == 0 {
+		return ErrLogsGone
+	}
+	emit("── the pod is gone: these lines come from the log archive ──")
+	for _, l := range lines {
+		emit(l)
+	}
+	return nil
 }
 
 // Stream follows the pods of the run's steps.
@@ -146,7 +185,7 @@ func (p *PodLogs) Stream(ctx context.Context, key client.ObjectKey, step string,
 		wait = time.Second
 	}
 	pod := func(st tfv1.StepStatus) string { return st.PodName }
-	return follow(ctx, p.Client, key, step, wait, pod, func(ctx context.Context, _ *tfv1.Run, _, podName string, emit func(string)) error {
+	return follow(ctx, p.Client, key, step, wait, pod, func(ctx context.Context, run *tfv1.Run, stepName, podName string, emit func(string)) error {
 		for {
 			req := p.Clientset.CoreV1().Pods(key.Namespace).GetLogs(podName, &corev1.PodLogOptions{
 				Container: executor.ContainerName,
@@ -154,7 +193,7 @@ func (p *PodLogs) Stream(ctx context.Context, key client.ObjectKey, step string,
 			})
 			stream, err := req.Stream(ctx)
 			if apierrors.IsNotFound(err) {
-				return ErrLogsGone
+				return p.archived(ctx, run, stepName, podName, emit)
 			}
 			if apierrors.IsBadRequest(err) {
 				// the container is still being created

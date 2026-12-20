@@ -1,0 +1,26 @@
+# The audit log: one ConfigMap in the namespace taskfleets runs in. The
+# controller can create ConfigMaps there and read or change only that one.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: taskfleets
+    app.kubernetes.io/managed-by: kustomize
+  name: audit-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - create
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  resourceNames:
+  - taskfleets-audit
+  verbs:
+  - get
+  - update
+  - patch

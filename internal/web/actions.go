@@ -25,6 +25,7 @@ func audit(r *http.Request, action, target, outcome string, kv ...any) {
 		args = append(args, "user", u.Name)
 	}
 	logf.FromContext(r.Context()).WithName("audit").Info(action, args...)
+	keep(r, action, target, outcome, kv...)
 }
 
 func (s *Server) runbookOf(r *http.Request, run *tfv1.Run) (*tfv1.Runbook, error) {
