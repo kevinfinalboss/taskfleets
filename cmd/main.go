@@ -51,6 +51,8 @@ import (
 	"github.com/kevinfinalboss/taskfleets/internal/config"
 	"github.com/kevinfinalboss/taskfleets/internal/controller"
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
+	"github.com/kevinfinalboss/taskfleets/internal/github"
+	"github.com/kevinfinalboss/taskfleets/internal/gitsync"
 	"github.com/kevinfinalboss/taskfleets/internal/notify"
 	"github.com/kevinfinalboss/taskfleets/internal/web"
 	// +kubebuilder:scaffold:imports
@@ -264,6 +266,14 @@ func main() {
 		setupLog.Error(err, "Failed to load the config file")
 		os.Exit(1)
 	}
+	var githubApp *github.App
+	if cfg.GitHub != nil {
+		if githubApp, err = github.NewApp(cfg.GitHub.AppID, cfg.GitHub.PrivateKey); err != nil {
+			setupLog.Error(err, "Invalid GitHub App in the config")
+			os.Exit(1)
+		}
+	}
+
 	notifier := &notify.Notifier{
 		Channels:    cfg.Channels,
 		ExternalURL: cfg.ExternalURL,
@@ -279,6 +289,9 @@ func main() {
 			os.Exit(1)
 		}
 		server := &web.Server{Client: mgr.GetClient(), Auth: auth, Access: cfg, Logs: logs, Addr: webAddr}
+		if githubApp != nil {
+			server.GitHub = githubApp
+		}
 		if err := mgr.Add(server); err != nil {
 			setupLog.Error(err, "Failed to add the web UI")
 			os.Exit(1)
@@ -297,6 +310,19 @@ func main() {
 	}
 	if err := (&controller.ScheduleReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "schedule")
+		os.Exit(1)
+	}
+	gitSources := &controller.GitSourceReconciler{
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Reader:   &gitsync.Fetcher{Token: githubToken(githubApp)},
+		Recorder: mgr.GetEventRecorder("taskfleets"),
+	}
+	if githubApp != nil {
+		gitSources.PullRequests = githubApp
+	}
+	if err := gitSources.SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "gitsource")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
@@ -344,4 +370,24 @@ func hashPassword() {
 		os.Exit(1)
 	}
 	fmt.Println(hash)
+}
+
+// githubToken gives clones the App's token for repositories it is installed
+// on; other repositories are cloned anonymously, which works when public.
+func githubToken(app *github.App) func(ctx context.Context, url string) (string, error) {
+	return func(ctx context.Context, url string) (string, error) {
+		if app == nil {
+			return "", nil
+		}
+		repo, err := github.ParseURL(url)
+		if err != nil {
+			return "", err
+		}
+		tok, err := app.Token(ctx, repo)
+		if err != nil {
+			setupLog.V(1).Info("cloning anonymously", "repository", repo.String(), "reason", err.Error())
+			return "", nil
+		}
+		return tok, nil
+	}
 }

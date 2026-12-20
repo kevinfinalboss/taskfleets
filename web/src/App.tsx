@@ -2,6 +2,7 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 import { Layout } from './components/Layout';
 import { Empty } from './components/ui';
 import { Approvals } from './pages/Approvals';
+import { EditRunbook } from './pages/EditRunbook';
 import { Login } from './pages/Login';
 import { RunbookDetail } from './pages/RunbookDetail';
 import { Runbooks } from './pages/Runbooks';
@@ -16,6 +17,8 @@ const router = createBrowserRouter([
     children: [
       { index: true, element: <Runbooks /> },
       { path: 'runbooks/:ns/:name', element: <RunbookDetail /> },
+      { path: 'runbooks/:ns/:name/edit', element: <EditRunbook /> },
+      { path: 'projects/:ns/new', element: <EditRunbook /> },
       { path: 'runs', element: <Runs /> },
       { path: 'runs/:ns/:name', element: <RunDetail /> },
       { path: 'approvals', element: <Approvals /> },

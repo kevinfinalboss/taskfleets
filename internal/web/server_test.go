@@ -16,6 +16,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
 	"github.com/kevinfinalboss/taskfleets/internal/config"
@@ -35,10 +36,11 @@ func (f *fakeLogs) Stream(_ context.Context, _ client.ObjectKey, emit func(strin
 }
 
 type harness struct {
-	t   *testing.T
-	srv *httptest.Server
-	c   client.Client
-	jar []*http.Cookie
+	t      *testing.T
+	srv    *httptest.Server
+	server *Server
+	c      client.Client
+	jar    []*http.Cookie
 }
 
 func newHarness(t *testing.T, demo bool, objs ...client.Object) *harness {
@@ -51,7 +53,15 @@ func newHarnessWithAccess(t *testing.T, demo bool, access *config.Config, objs .
 	s := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(s)
 	_ = tfv1.AddToScheme(s)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+	// the fake client applies even on a dry run; the API server does not
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
+		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			if o := (&client.ApplyOptions{}).ApplyOptions(opts); len(o.DryRun) > 0 {
+				return nil
+			}
+			return c.Apply(ctx, obj, opts...)
+		},
+	}).Build()
 	auth, err := NewAuth(testUsers, "admin", "s3cret", []byte("test-key"), demo)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +72,7 @@ func newHarnessWithAccess(t *testing.T, demo bool, access *config.Config, objs .
 		"favicon.svg":     {Data: []byte("<svg/>")},
 	}
 	server := &Server{Client: c, Auth: auth, Access: access, Logs: &fakeLogs{lines: []string{"hello", "world"}}, UI: ui}
-	h := &harness{t: t, c: c, srv: httptest.NewServer(server.Handler())}
+	h := &harness{t: t, c: c, server: server, srv: httptest.NewServer(server.Handler())}
 	t.Cleanup(h.srv.Close)
 	return h
 }

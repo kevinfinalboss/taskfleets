@@ -140,6 +140,89 @@ The catalog groups runbooks in two levels:
 
 Tags still filter across folders, for things like `postgres` or `read-only`.
 
+### Git sync
+
+A project can keep its runbooks in a GitHub repository instead of in the
+cluster. Add one `GitSource` to the project's namespace:
+
+```yaml
+apiVersion: taskfleets.com/v1alpha1
+kind: GitSource
+metadata:
+  name: runbooks
+  namespace: platform
+spec:
+  url: https://github.com/acme/runbooks
+  branch: main          # default main
+  path: platform        # optional: only this directory
+  intervalSeconds: 300  # default 300, at least 30
+```
+
+taskfleets reads every `.yaml` and `.yml` file under `path` and applies the
+Runbooks and Schedules it finds to the namespace, with server-side apply.
+
+- **Folders come from the repository.** `platform/database/backups/pg.yaml`
+  shows under `database/backups`, unless the file sets `folder` itself.
+- **Only Runbooks and Schedules**, and only in the GitSource's namespace. A
+  file with anything else, or with another namespace, is skipped and shown
+  as a problem in the UI. A repository cannot create a RoleBinding.
+- **Deleting a file deletes its runbook.** A file that fails to parse keeps
+  what it had: a typo does not delete anything.
+- **Hand-made objects are left alone.** If a runbook with the same name
+  already exists and did not come from Git, it is reported, not replaced.
+- **Admins of the project** see the commit, the last sync, the problems and
+  a *Sync now* button. `kubectl annotate gitsource runbooks
+  taskfleets.com/sync-requested=$(date +%s)` does the same.
+
+Public repositories need nothing else. Private ones, and editing from the UI,
+need a GitHub App.
+
+#### Editing from the UI
+
+Admins of a folder can edit its runbooks in the UI, and create new ones:
+
+- In a **synced project**, saving never touches the cluster. taskfleets opens
+  a pull request on a `taskfleets/<user>/<runbook>-<time>` branch, with the
+  user's name in it. The change goes live when someone merges it, at the next
+  sync. Open pull requests are listed on the project.
+- In a **project without Git**, saving changes the runbook right away.
+
+Either way, the file is checked first like the sync would check it, then by
+the API server with a dry run, so a broken runbook never gets to a pull
+request.
+
+#### The GitHub App
+
+[Create a GitHub App](https://github.com/settings/apps/new) for your account
+or organization:
+
+1. No webhook (untick *Active*); taskfleets polls.
+2. Repository permissions: **Contents: Read and write**, **Pull requests:
+   Read and write**. Metadata: Read-only is added by GitHub. Read-only
+   contents is enough if you only sync.
+3. Create it, note the **App ID**, and generate a **private key**.
+4. Install it on the repositories that hold runbooks.
+
+Then add it to the config file:
+
+```yaml
+github:
+  appID: 123456
+  privateKey: |
+    -----BEGIN RSA PRIVATE KEY-----
+    ...
+    -----END RSA PRIVATE KEY-----
+```
+
+taskfleets asks GitHub for a token scoped to the one repository it needs,
+for an hour at most. The key stays in the config secret; projects never hold
+credentials.
+
+> **Who can do what.** Anyone who can merge into the repository, or create a
+> GitSource in a namespace, decides what runbooks there do, including which
+> service account they run as. Protect the branch like you would protect the
+> namespace.
+
 ### Approvals
 
 ```yaml
@@ -202,7 +285,7 @@ The same binary serves the UI and its JSON API on `:8080`:
 | `none` | Nothing, unless a grant says otherwise. |
 | `viewer` | See runbooks, runs, logs and schedules. |
 | `operator` | Also start runs and cancel their own. |
-| `admin` | Also approve or reject runs, cancel anyone's, and pause schedules. |
+| `admin` | Also approve or reject runs, cancel anyone's, pause schedules, edit and create runbooks, and sync from Git. |
 
 Users and notification channels live in a config file, usually mounted from a
 Secret and passed with `--config`:
@@ -262,7 +345,8 @@ its bcrypt hash. A `webhook` channel gets the event as JSON.
 | `TASKFLEETS_SESSION_KEY` | Signs session cookies. Random at each start if unset. |
 | `--web-bind-address` | Default `:8080`; `0` turns the UI off. |
 
-Every action people take (login, run, approve, reject, cancel, pause) is
+Every action people take (login, run, approve, reject, cancel, pause, edit,
+sync) is
 written to the log as an `audit` line, with the user and the outcome.
 
 Sessions last 12 hours in an HttpOnly, SameSite=Strict cookie, and the UI
@@ -304,7 +388,6 @@ stays a single binary with no Node at runtime.
 
 ## Roadmap
 
-- Git sync: pull runbooks from a repository, and turn UI edits into pull requests
 - Targets outside the cluster (AWS SSM, SSH)
 - Helm chart
 

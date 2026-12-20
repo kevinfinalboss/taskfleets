@@ -35,14 +35,15 @@ func TestProjectsAreNamespacesWithRunbooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Project{
-		{Namespace: "ops", Name: "ops", Runbooks: 2},
-		{Namespace: "platform", Name: "Platform", Description: "Shared services", Runbooks: 1},
+		{Namespace: "ops", Name: "ops", Runbooks: 2, CanCreate: true},
+		{Namespace: "platform", Name: "Platform", Description: "Shared services", Runbooks: 1, CanCreate: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		if got[i].Namespace != want[i].Namespace || got[i].Name != want[i].Name || got[i].Description != want[i].Description ||
+			got[i].Runbooks != want[i].Runbooks || got[i].CanCreate != want[i].CanCreate || got[i].Git != nil {
 			t.Errorf("project %d = %+v, want %+v", i, got[i], want[i])
 		}
 	}

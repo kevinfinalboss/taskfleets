@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, ChevronRight, Clock, Hand, KeyRound, Package } from 'lucide-react';
+import { Bell, ChevronRight, Clock, GitBranch, Hand, KeyRound, Package, Pencil } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api } from '../api';
 import { splitFolder } from '../folders';
@@ -64,6 +64,14 @@ export function RunbookDetail() {
         {r.tags.map((t) => (
           <Tag key={t}>{t}</Tag>
         ))}
+        {r.canEdit && (
+          <Link
+            to={`/runbooks/${ns}/${name}/edit`}
+            className="ml-2 inline-flex items-center gap-1.5 rounded-lg border border-ink-200 bg-white px-3 py-1.5 text-sm font-medium text-ink-700 hover:bg-ink-50 dark:border-ink-700 dark:bg-ink-850 dark:text-ink-200 dark:hover:bg-ink-800"
+          >
+            <Pencil className="size-3.5" aria-hidden /> Edit
+          </Link>
+        )}
       </PageHeader>
       {r.description && <p className="-mt-5 mb-8 max-w-2xl text-ink-600 dark:text-ink-300">{r.description}</p>}
 
@@ -116,6 +124,19 @@ export function RunbookDetail() {
                 {r.image || 'Runner image'}
               </dd>
             </div>
+            {r.git && (
+              <div className="min-w-0 sm:col-span-3">
+                <dt className="flex items-center gap-1.5 text-ink-500 dark:text-ink-400">
+                  <GitBranch className="size-3.5" aria-hidden /> Managed in Git
+                </dt>
+                <dd className="mt-0.5 truncate">
+                  <a href={r.git.url} target="_blank" rel="noreferrer" className="font-mono text-xs text-ink-800 underline dark:text-ink-100">
+                    {r.git.path}
+                  </a>
+                  {r.git.commit && <span className="ml-2 text-xs text-ink-400">at {r.git.commit.slice(0, 7)}</span>}
+                </dd>
+              </div>
+            )}
             {r.notify.length > 0 && (
               <div className="sm:col-span-3">
                 <dt className="flex items-center gap-1.5 text-ink-500 dark:text-ink-400">

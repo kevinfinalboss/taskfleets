@@ -31,6 +31,7 @@ export interface RunbookSummary {
   paramCount: number;
   lastRunName?: string;
   lastRunPhase?: Phase;
+  gitPath?: string;
 }
 
 export interface RunSummary {
@@ -55,9 +56,38 @@ export interface RunbookDetail extends RunbookSummary {
   historyLimit: number;
   runs: RunSummary[];
   approval?: { required: boolean; approvers?: string[] };
+  canEdit: boolean;
+  git?: RunbookGit;
   notify: { channel: string; on: string[] }[];
   schedules: ScheduleSummary[];
   canRun: boolean;
+}
+
+export interface SyncProblem {
+  path: string;
+  object?: string;
+  message: string;
+}
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  url: string;
+  author?: string;
+}
+
+export interface ProjectGit {
+  source: string;
+  url: string;
+  branch: string;
+  path?: string;
+  commit?: string;
+  lastSyncTime?: string;
+  suspended: boolean;
+  message?: string;
+  problems: SyncProblem[];
+  pullRequests: PullRequest[];
+  editable: boolean;
 }
 
 export interface Project {
@@ -65,6 +95,26 @@ export interface Project {
   name: string;
   description?: string;
   runbooks: number;
+  git?: ProjectGit;
+  canSync: boolean;
+  canCreate: boolean;
+}
+
+export interface RunbookGit {
+  source: string;
+  path: string;
+  url: string;
+  commit?: string;
+}
+
+export interface Source {
+  yaml: string;
+  git?: { repository: string; branch: string; path: string; sha?: string; url: string };
+}
+
+export interface SaveResult {
+  pullRequest?: PullRequest;
+  runbook?: { namespace: string; name: string };
 }
 
 export interface Decision {

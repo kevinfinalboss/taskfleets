@@ -1,9 +1,22 @@
-import type { Approval, Me, Project, ScheduleSummary, RunbookDetail, RunbookSummary, RunDetail, RunSummary } from './types';
+import type {
+  Approval,
+  Me,
+  Project,
+  RunbookDetail,
+  RunbookSummary,
+  RunDetail,
+  RunSummary,
+  SaveResult,
+  ScheduleSummary,
+  Source,
+  SyncProblem,
+} from './types';
 
 export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public problems: SyncProblem[] = [],
   ) {
     super(message);
   }
@@ -16,9 +29,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (res.status === 204) return undefined as T;
+  if (res.status === 204 || res.status === 202) return undefined as T;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, data.error ?? `request failed (${res.status})`);
+  if (!res.ok) throw new ApiError(res.status, data.error ?? `request failed (${res.status})`, data.problems ?? []);
   return data as T;
 }
 
@@ -49,5 +62,11 @@ export const api = {
   schedules: () => request<ScheduleSummary[]>('GET', '/api/schedules'),
   setSuspended: (ns: string, name: string, suspend: boolean) =>
     request<void>('POST', `/api/schedules/${enc(ns)}/${enc(name)}/${suspend ? 'suspend' : 'resume'}`, {}),
+  syncProject: (ns: string) => request<void>('POST', `/api/projects/${enc(ns)}/sync`, {}),
+  source: (ns: string, name: string) => request<Source>('GET', `/api/runbooks/${enc(ns)}/${enc(name)}/source`),
+  saveSource: (ns: string, name: string, body: { yaml: string; message: string; sha?: string }) =>
+    request<SaveResult>('PUT', `/api/runbooks/${enc(ns)}/${enc(name)}/source`, body),
+  createRunbook: (ns: string, body: { yaml: string; message: string }) =>
+    request<SaveResult>('POST', `/api/projects/${enc(ns)}/runbooks`, body),
   logsUrl: (ns: string, name: string) => `/api/runs/${enc(ns)}/${enc(name)}/logs`,
 };

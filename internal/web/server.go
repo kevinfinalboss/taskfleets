@@ -38,6 +38,9 @@ type Server struct {
 	// Access holds the grants that give users roles per project and folder.
 	// Nil means each user's own role applies everywhere.
 	Access *config.Config
+	// GitHub opens pull requests for edits of synced runbooks; nil when no
+	// GitHub App is configured.
+	GitHub GitHub
 	Logs   LogSource
 	Addr   string
 
@@ -53,6 +56,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.logout)
 
 	mux.Handle("GET /api/projects", s.authed(s.listProjects))
+	mux.Handle("POST /api/projects/{ns}/sync", s.authed(s.syncProject))
+	mux.Handle("POST /api/projects/{ns}/runbooks", s.authed(s.createRunbook))
+	mux.Handle("GET /api/runbooks/{ns}/{name}/source", s.authed(s.getSource))
+	mux.Handle("PUT /api/runbooks/{ns}/{name}/source", s.authed(s.saveSource))
 	mux.Handle("GET /api/runbooks", s.authed(s.listRunbooks))
 	mux.Handle("GET /api/runbooks/{ns}/{name}", s.authed(s.getRunbook))
 	mux.Handle("POST /api/runbooks/{ns}/{name}/runs", s.authed(s.startRun))
@@ -169,14 +176,24 @@ func userOf(r *http.Request) config.User {
 
 // RunbookSummary is a runbook in the catalog.
 type RunbookSummary struct {
-	Namespace    string        `json:"namespace"`
-	Name         string        `json:"name"`
-	Description  string        `json:"description"`
-	Folder       string        `json:"folder,omitempty"`
+	Namespace   string `json:"namespace"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Folder      string `json:"folder,omitempty"`
+	// GitPath is the file the runbook comes from, for synced projects.
+	GitPath      string        `json:"gitPath,omitempty"`
 	Tags         []string      `json:"tags"`
 	ParamCount   int           `json:"paramCount"`
 	LastRunName  string        `json:"lastRunName,omitempty"`
 	LastRunPhase tfv1.RunPhase `json:"lastRunPhase,omitempty"`
+}
+
+// RunbookGit is where in Git a runbook lives.
+type RunbookGit struct {
+	Source string `json:"source"`
+	Path   string `json:"path"`
+	URL    string `json:"url"`
+	Commit string `json:"commit,omitempty"`
 }
 
 // RunbookDetail is a runbook with what the run form needs.
@@ -195,6 +212,9 @@ type RunbookDetail struct {
 	Notify    []tfv1.Notification  `json:"notify"`
 	Schedules []ScheduleSummary    `json:"schedules"`
 	CanRun    bool                 `json:"canRun"`
+	CanEdit   bool                 `json:"canEdit"`
+	// Git says where the runbook lives, when it is synced.
+	Git *RunbookGit `json:"git,omitempty"`
 }
 
 func summarize(rb *tfv1.Runbook) RunbookSummary {
@@ -207,6 +227,7 @@ func summarize(rb *tfv1.Runbook) RunbookSummary {
 		Name:         rb.Name,
 		Description:  rb.Spec.Description,
 		Folder:       rb.Spec.Folder,
+		GitPath:      rb.Annotations[tfv1.AnnotationGitPath],
 		Tags:         tags,
 		ParamCount:   len(rb.Spec.Params),
 		LastRunName:  rb.Status.LastRunName,
@@ -259,6 +280,7 @@ func (s *Server) getRunbook(w http.ResponseWriter, r *http.Request) {
 		Notify:             notifyRules,
 		Schedules:          schedules,
 		CanRun:             role.CanRun(),
+		CanEdit:            role == config.RoleAdmin,
 		RunbookSummary:     summarize(rb),
 		Params:             rb.Spec.Params,
 		Command:            rb.Spec.Command,
@@ -273,6 +295,15 @@ func (s *Server) getRunbook(w http.ResponseWriter, r *http.Request) {
 	}
 	if rb.Spec.Script != nil {
 		detail.Script = *rb.Spec.Script
+	}
+	if src := rb.Labels[tfv1.LabelGitSource]; src != "" {
+		var gs tfv1.GitSource
+		if err := s.Client.Get(r.Context(), client.ObjectKey{Namespace: rb.Namespace, Name: src}, &gs); err == nil {
+			file := rb.Annotations[tfv1.AnnotationGitPath]
+			detail.Git = &RunbookGit{Source: src, Path: file, URL: fileURL(&gs, file), Commit: rb.Annotations[tfv1.AnnotationGitCommit]}
+		}
+		// edits go through pull requests, which need the GitHub App
+		detail.CanEdit = detail.CanEdit && s.GitHub != nil
 	}
 	writeJSON(w, http.StatusOK, detail)
 }

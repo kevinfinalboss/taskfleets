@@ -71,3 +71,22 @@ func TestGrantsAreValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubAppIsChecked(t *testing.T) {
+	for _, tc := range []struct {
+		app  GitHubApp
+		want string
+	}{
+		{GitHubApp{AppID: 0, PrivateKey: "-----BEGIN RSA PRIVATE KEY-----"}, "appID"},
+		{GitHubApp{AppID: 1, PrivateKey: "not a key"}, "privateKey"},
+	} {
+		c := &Config{GitHub: &tc.app}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%+v: %v, want it to mention %s", tc.app, err, tc.want)
+		}
+	}
+	ok := &Config{GitHub: &GitHubApp{AppID: 1, PrivateKey: "-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----"}}
+	if err := ok.Validate(); err != nil {
+		t.Error(err)
+	}
+}

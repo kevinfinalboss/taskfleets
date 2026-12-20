@@ -1,0 +1,168 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: gitsources.taskfleets.com
+spec:
+  group: taskfleets.com
+  names:
+    kind: GitSource
+    listKind: GitSourceList
+    plural: gitsources
+    shortNames:
+    - gits
+    singular: gitsource
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.url
+      name: URL
+      type: string
+    - jsonPath: .spec.branch
+      name: Branch
+      type: string
+    - jsonPath: .status.commit
+      name: Commit
+      type: string
+    - jsonPath: .status.runbooks
+      name: Runbooks
+      type: integer
+    - jsonPath: .status.lastSyncTime
+      name: Synced
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GitSource keeps the Runbooks and Schedules of its namespace in step with a
+          directory of a Git repository. It only ever applies Runbooks and Schedules,
+          and only in its own namespace.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: GitSourceSpec says which repository holds a project's runbooks.
+            properties:
+              branch:
+                default: main
+                description: Branch to read, and to open pull requests against.
+                minLength: 1
+                type: string
+              intervalSeconds:
+                default: 300
+                description: IntervalSeconds between syncs.
+                format: int64
+                minimum: 30
+                type: integer
+              path:
+                description: |-
+                  Path of the directory with the runbooks, relative to the repository
+                  root. Folders under it become folders in the catalog.
+                pattern: ^[A-Za-z0-9 ._/-]*$
+                type: string
+              suspend:
+                description: Suspend stops syncing; what was applied stays.
+                type: boolean
+              url:
+                description: |-
+                  URL of the repository, such as https://github.com/acme/runbooks.
+                  Private repositories need the taskfleets GitHub App installed.
+                pattern: ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$
+                type: string
+            required:
+            - url
+            type: object
+          status:
+            description: GitSourceStatus is what the last sync did.
+            properties:
+              commit:
+                description: Commit the objects were last applied from.
+                type: string
+              lastSyncTime:
+                description: LastSyncTime is when the last sync finished.
+                format: date-time
+                type: string
+              message:
+                description: |-
+                  Message is set when the whole sync failed, such as a repository
+                  taskfleets cannot read.
+                type: string
+              problems:
+                description: Problems with files or objects that were skipped; the
+                  rest applied.
+                items:
+                  description: SyncProblem is a file or object the last sync could
+                    not apply.
+                  properties:
+                    message:
+                      description: Message says what is wrong.
+                      type: string
+                    object:
+                      description: Object, as kind/name, when the problem is about
+                        one object.
+                      type: string
+                    path:
+                      description: Path of the file, relative to the repository root.
+                      type: string
+                  required:
+                  - message
+                  - path
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              pullRequests:
+                description: PullRequests taskfleets opened that are still open.
+                items:
+                  description: PullRequest is an open pull request taskfleets opened.
+                  properties:
+                    author:
+                      description: Author is the taskfleets user who asked for it.
+                      type: string
+                    number:
+                      type: integer
+                    title:
+                      type: string
+                    url:
+                      type: string
+                  required:
+                  - number
+                  - title
+                  - url
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              runbooks:
+                description: Runbooks and Schedules applied by the last sync.
+                format: int32
+                type: integer
+              schedules:
+                format: int32
+                type: integer
+              syncRequested:
+                description: SyncRequested is the last sync-requested annotation handled.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

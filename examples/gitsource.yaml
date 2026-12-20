@@ -1,0 +1,20 @@
+# A project whose runbooks come from Git. This one reads examples/gitops in
+# the public taskfleets repository, so it works without a GitHub App.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: taskfleets-gitops
+  annotations:
+    taskfleets.com/project-name: GitOps demo
+    taskfleets.com/project-description: Runbooks synced from examples/gitops in the taskfleets repository.
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: GitSource
+metadata:
+  name: examples
+  namespace: taskfleets-gitops
+spec:
+  url: https://github.com/kevinfinalboss/taskfleets
+  branch: main
+  path: examples/gitops
+  intervalSeconds: 120

@@ -1,0 +1,20 @@
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: whoami
+spec:
+  description: Prints where the run happens
+  tags: [demo, git]
+  script: |
+    echo "node: ${NODE_NAME:-unknown}"
+    echo "pod:  $(hostname)"
+    uname -a
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Schedule
+metadata:
+  name: whoami-hourly
+spec:
+  runbookRef: whoami
+  cron: "0 * * * *"
+  suspend: true

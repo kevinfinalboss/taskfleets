@@ -60,10 +60,19 @@ type Channel struct {
 	URL  string      `json:"url"`
 }
 
+// GitHubApp identifies the GitHub App taskfleets acts as.
+type GitHubApp struct {
+	AppID      int64  `json:"appID"`
+	PrivateKey string `json:"privateKey"`
+}
+
 // Config is the whole file.
 type Config struct {
-	Users    []User             `json:"users"`
-	Grants   []Grant            `json:"grants,omitempty"`
+	Users  []User  `json:"users"`
+	Grants []Grant `json:"grants,omitempty"`
+	// GitHub is the GitHub App GitSources use for private repositories
+	// and pull requests.
+	GitHub   *GitHubApp         `json:"github,omitempty"`
 	Channels map[string]Channel `json:"channels"`
 	// ExternalURL is where people reach the UI, used for links in
 	// notifications, such as https://taskfleets.example.com.
@@ -120,6 +129,14 @@ func (c *Config) Validate() error {
 		}
 	}
 	errs = append(errs, c.validateGrants()...)
+	if g := c.GitHub; g != nil {
+		if g.AppID <= 0 {
+			errs = append(errs, errors.New("github.appID must be the App's numeric ID"))
+		}
+		if !strings.Contains(g.PrivateKey, "PRIVATE KEY-----") {
+			errs = append(errs, errors.New("github.privateKey must be the App's private key in PEM, as GitHub gives it"))
+		}
+	}
 	for name, ch := range c.Channels {
 		at := fmt.Sprintf("channels.%s", name)
 		if !slices.Contains([]ChannelType{ChannelDiscord, ChannelSlack, ChannelWebhook}, ch.Type) {

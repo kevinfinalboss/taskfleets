@@ -39,14 +39,17 @@ rules:
 - apiGroups:
   - taskfleets.com
   resources:
-  - runbooks
+  - gitsources
   verbs:
   - get
   - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - taskfleets.com
   resources:
+  - gitsources/status
   - runbooks/status
   - runs/status
   - schedules/status
@@ -57,20 +60,12 @@ rules:
 - apiGroups:
   - taskfleets.com
   resources:
+  - runbooks
   - runs
+  - schedules
   verbs:
   - create
   - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - taskfleets.com
-  resources:
-  - schedules
-  verbs:
   - get
   - list
   - patch

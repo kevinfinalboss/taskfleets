@@ -1,0 +1,16 @@
+# Synced by examples/gitsource.yaml. The folder in the catalog is the folder
+# in the repository: this runbook shows under "hello".
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: greet
+spec:
+  description: Says hello to someone, from a runbook kept in Git
+  tags: [demo, git]
+  params:
+    - name: who
+      description: Who to greet
+      default: world
+  script: |
+    echo "hello, $WHO"
+    echo "this runbook comes from examples/gitops in the taskfleets repository"

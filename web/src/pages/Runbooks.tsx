@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Folder, FolderOpen, Layers, Search, SlidersHorizontal } from 'lucide-react';
+import { ChevronRight, Folder, FolderOpen, GitBranch, Layers, Plus, Search, SlidersHorizontal } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { api } from '../api';
+import { GitPanel } from '../components/GitPanel';
 import { PhaseBadge } from '../components/PhaseBadge';
 import { Empty, ErrorNote, Loading, PageHeader, Tag } from '../components/ui';
 import { folderTree, inFolder, splitFolder, type FolderNode } from '../folders';
@@ -141,6 +142,8 @@ export function Runbooks() {
       namespace: ns,
       name: ns,
       runbooks: all.filter((r) => r.namespace === ns).length,
+      canSync: false,
+      canCreate: false,
     }));
   }, [projects.data, all]);
   const many = projectList.length > 1;
@@ -177,10 +180,20 @@ export function Runbooks() {
 
   return (
     <>
-      <PageHeader title={title} />
+      <PageHeader title={title}>
+        {current?.canCreate && (
+          <Link
+            to={`/projects/${current.namespace}/new`}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-signal-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-signal-700 dark:bg-signal-500 dark:text-ink-950 dark:hover:bg-signal-400"
+          >
+            <Plus className="size-4" aria-hidden /> New runbook
+          </Link>
+        )}
+      </PageHeader>
       {subtitle && <p className="-mt-6 mb-8 max-w-3xl text-ink-500 dark:text-ink-400">{subtitle}</p>}
       {runbooks.isPending && <Loading />}
       {runbooks.error && <ErrorNote error={runbooks.error} />}
+      {current?.git && <GitPanel project={current} />}
       {runbooks.data && all.length === 0 && (
         <Empty title="No runbooks yet">
           Runbooks are Kubernetes objects. Apply one with <code className="font-mono text-xs">kubectl apply -f</code> and it
@@ -215,6 +228,12 @@ export function Runbooks() {
                           >
                             <span className={`size-2 shrink-0 rounded-sm ${active ? 'bg-signal-500' : 'bg-ink-300 dark:bg-ink-600'}`} aria-hidden />
                             <span className="truncate">{p.name}</span>
+                            {p.git && (
+                              <GitBranch
+                                className={`size-3.5 shrink-0 ${p.git.message ? 'text-rose-500' : 'opacity-50'}`}
+                                aria-label={p.git.message ? 'Synced from Git, last sync failed' : 'Synced from Git'}
+                              />
+                            )}
                             <Count n={p.runbooks} active={active} />
                           </button>
                         </li>
