@@ -49,7 +49,7 @@ func TestPodLogsEndsAtOnceWhenTheRunFailedBeforeAPod(t *testing.T) {
 func TestPodLogsReadsThePod(t *testing.T) {
 	run := &tfv1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ops"},
-		Status:     tfv1.RunStatus{Phase: tfv1.RunRunning, PodName: "r-pod"},
+		Status:     tfv1.RunStatus{Phase: tfv1.RunSucceeded, PodName: "r-pod"},
 	}
 	// the fake clientset answers every log request with "fake logs"
 	src := &PodLogs{Client: fakeClient(run), Clientset: k8sfake.NewClientset()}
@@ -67,6 +67,10 @@ func TestPodLogsWaitsForThePod(t *testing.T) {
 		var r tfv1.Run
 		_ = c.Get(context.Background(), client.ObjectKeyFromObject(run), &r)
 		r.Status = tfv1.RunStatus{Phase: tfv1.RunRunning, PodName: "r-pod"}
+		_ = c.Status().Update(context.Background(), &r)
+		time.Sleep(30 * time.Millisecond)
+		_ = c.Get(context.Background(), client.ObjectKeyFromObject(run), &r)
+		r.Status.Phase = tfv1.RunSucceeded
 		_ = c.Status().Update(context.Background(), &r)
 	}()
 	src := &PodLogs{Client: c, Clientset: k8sfake.NewClientset(), Wait: 10 * time.Millisecond}
@@ -152,5 +156,34 @@ func TestPodLogsOfOneStep(t *testing.T) {
 	err = src.Stream(ctx, client.ObjectKeyFromObject(run), "nope", func(string) {})
 	if !errors.Is(err, ErrNoStep) {
 		t.Errorf("err = %v, want ErrNoStep", err)
+	}
+}
+
+func TestPodLogsFollowsTheNextAttemptOfTheLastStep(t *testing.T) {
+	run := &tfv1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ops"},
+		Status: tfv1.RunStatus{Phase: tfv1.RunRunning, Steps: []tfv1.StepStatus{
+			{Name: "main", Phase: tfv1.StepRunning, PodName: "r-1"},
+		}},
+	}
+	c := fakeClient(run)
+	go func() {
+		// the first pod fails, a retry starts, then the step succeeds
+		time.Sleep(40 * time.Millisecond)
+		var r tfv1.Run
+		_ = c.Get(context.Background(), client.ObjectKeyFromObject(run), &r)
+		r.Status.Steps[0].PodName = "r-2"
+		_ = c.Status().Update(context.Background(), &r)
+		time.Sleep(40 * time.Millisecond)
+		_ = c.Get(context.Background(), client.ObjectKeyFromObject(run), &r)
+		r.Status.Phase = tfv1.RunSucceeded
+		r.Status.Steps[0].Phase = tfv1.StepSucceeded
+		_ = c.Status().Update(context.Background(), &r)
+	}()
+	src := &PodLogs{Client: c, Clientset: k8sfake.NewClientset(), Wait: 5 * time.Millisecond}
+	lines, err := collect(t, src, client.ObjectKeyFromObject(run))
+	want := []string{"fake logs", "── step main, next attempt ──", "fake logs"}
+	if err != nil || !slices.Equal(lines, want) {
+		t.Fatalf("lines=%q err=%v", lines, err)
 	}
 }

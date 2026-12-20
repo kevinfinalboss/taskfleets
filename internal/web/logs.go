@@ -73,7 +73,8 @@ func follow(ctx context.Context, c client.Client, key client.ObjectKey, only str
 		}
 		headers := only == "" && len(all) > 1
 		if idx >= len(steps) {
-			if run.Status.Phase.Finished() {
+			// one step's logs end with that step; all of them, with the run
+			if only != "" || run.Status.Phase.Finished() {
 				return nil
 			}
 			if err := sleep(ctx, wait); err != nil {
@@ -101,12 +102,12 @@ func follow(ctx context.Context, c client.Client, key client.ObjectKey, only str
 			idx, followed = idx+1, ""
 			continue
 		case to != "" && to != followed:
-			if headers {
-				header := "── step " + st.Name + " ──"
-				if followed != "" {
-					header = "── step " + st.Name + ", next attempt ──"
-				}
-				emit(header)
+			switch {
+			case followed != "":
+				// the step failed and runs again in a new pod
+				emit("── step " + st.Name + ", next attempt ──")
+			case headers:
+				emit("── step " + st.Name + " ──")
 			}
 			followed = to
 			err := one(ctx, &run, st.Name, to, emit)
@@ -117,11 +118,7 @@ func follow(ctx context.Context, c client.Client, key client.ObjectKey, only str
 			if err != nil {
 				return err
 			}
-			if idx == len(steps)-1 {
-				// the last pod ended; its status may lag, but there is
-				// nothing more to read
-				return nil
-			}
+			// the pod ended: the step may now finish, or retry in a new pod
 			continue
 		case st.Phase.Finished() || run.Status.Phase.Finished():
 			// done, or ended before a pod existed, e.g. invalid params
