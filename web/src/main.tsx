@@ -11,7 +11,9 @@ const onError = (err: Error) => {
 };
 
 const queryClient: QueryClient = new QueryClient({
-  queryCache: new QueryCache({ onError }),
+  // a 401 on 'me' itself is how the layout learns to show the login page;
+  // resetting it there would refetch it forever
+  queryCache: new QueryCache({ onError: (err, query) => query.queryKey[0] !== 'me' && onError(err) }),
   mutationCache: new MutationCache({ onError }),
   defaultOptions: {
     queries: {

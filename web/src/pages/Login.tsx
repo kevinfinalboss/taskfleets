@@ -8,7 +8,7 @@ export function Login() {
   const navigate = useNavigate();
   const location = useLocation();
   const qc = useQueryClient();
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const login = useMutation({
     mutationFn: () => api.login(username, password),
@@ -40,7 +40,7 @@ export function Login() {
         <div className="mt-8 space-y-4">
           <label className="block text-sm font-medium text-ink-700 dark:text-ink-300">
             Username
-            <input className={field} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
+            <input className={field} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required autoFocus />
           </label>
           <label className="block text-sm font-medium text-ink-700 dark:text-ink-300">
             Password
@@ -50,7 +50,6 @@ export function Login() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
-              autoFocus
               required
             />
           </label>
