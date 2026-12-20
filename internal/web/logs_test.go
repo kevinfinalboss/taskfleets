@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,7 +30,7 @@ func collect(t *testing.T, src LogSource, key client.ObjectKey) ([]string, error
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var lines []string
-	err := src.Stream(ctx, key, func(l string) { lines = append(lines, l) })
+	err := src.Stream(ctx, key, "", func(l string) { lines = append(lines, l) })
 	return lines, err
 }
 
@@ -79,7 +81,7 @@ func TestPodLogsStopsWhenTheClientLeaves(t *testing.T) {
 	src := &PodLogs{Client: fakeClient(run), Clientset: k8sfake.NewClientset(), Wait: 10 * time.Millisecond}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if err := src.Stream(ctx, client.ObjectKeyFromObject(run), func(string) {}); err == nil {
+	if err := src.Stream(ctx, client.ObjectKeyFromObject(run), "", func(string) {}); err == nil {
 		t.Error("want the context error")
 	}
 }
@@ -92,20 +94,63 @@ func TestDemoLogsReplaysTheWholeRun(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "hello-abc", Namespace: "ops"},
 		Spec:       tfv1.RunSpec{RunbookRef: "hello"},
 	}
-	rb := &tfv1.Runbook{ObjectMeta: metav1.ObjectMeta{Name: "hello", Namespace: "ops"}}
-	if _, err := demo.Start(context.Background(), run, rb, nil); err != nil {
+	if err := demo.Start(context.Background(), run, executor.Step{Name: "main", JobName: executor.JobName(run.Name)}); err != nil {
 		t.Fatal(err)
 	}
 	// jump to the end and mark the run finished, as the controller would
 	now = now.Add(time.Minute)
 	run.Status.Phase = tfv1.RunSucceeded
+	run.Status.JobName = executor.JobName(run.Name)
 	src := &DemoLogs{Client: fakeClient(run), Executor: demo, Wait: time.Millisecond}
 	lines, err := collect(t, src, client.ObjectKeyFromObject(run))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := demo.Logs(run)
+	want := demo.Logs(run, executor.JobName(run.Name))
 	if len(lines) != len(want) || len(lines) < 3 {
 		t.Fatalf("got %d lines, want %d: %v", len(lines), len(want), lines)
+	}
+}
+
+func stepsRun() *tfv1.Run {
+	return &tfv1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ops"},
+		Status: tfv1.RunStatus{Phase: tfv1.RunFailed, Steps: []tfv1.StepStatus{
+			{Name: "build", Phase: tfv1.StepSucceeded, PodName: "r-build-pod"},
+			{Name: "tell", Phase: tfv1.StepSucceeded, RunName: "r-tell"},
+			{Name: "deploy", Phase: tfv1.StepFailed, PodName: "r-deploy-pod"},
+			{Name: "smoke", Phase: tfv1.StepSkipped, Message: "skipped: a step before it failed"},
+		}},
+	}
+}
+
+func TestPodLogsWalksEveryStep(t *testing.T) {
+	run := stepsRun()
+	src := &PodLogs{Client: fakeClient(run), Clientset: k8sfake.NewClientset(), Wait: time.Millisecond}
+	lines, err := collect(t, src, client.ObjectKeyFromObject(run))
+	want := []string{
+		"── step build ──", "fake logs",
+		"── step tell ran as run r-tell; its logs are on that run ──",
+		"── step deploy ──", "fake logs",
+		"── step smoke: skipped: a step before it failed ──",
+	}
+	if err != nil || !slices.Equal(lines, want) {
+		t.Fatalf("lines=%q err=%v", lines, err)
+	}
+}
+
+func TestPodLogsOfOneStep(t *testing.T) {
+	run := stepsRun()
+	src := &PodLogs{Client: fakeClient(run), Clientset: k8sfake.NewClientset(), Wait: time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var lines []string
+	err := src.Stream(ctx, client.ObjectKeyFromObject(run), "deploy", func(l string) { lines = append(lines, l) })
+	if err != nil || !slices.Equal(lines, []string{"fake logs"}) {
+		t.Fatalf("lines=%q err=%v", lines, err)
+	}
+	err = src.Stream(ctx, client.ObjectKeyFromObject(run), "nope", func(string) {})
+	if !errors.Is(err, ErrNoStep) {
+		t.Errorf("err = %v, want ErrNoStep", err)
 	}
 }

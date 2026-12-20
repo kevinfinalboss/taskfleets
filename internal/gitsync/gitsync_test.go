@@ -107,7 +107,7 @@ spec: {script: "true"}
 		problems[pr.Path] = pr.Message
 	}
 	for file, want := range map[string]string{
-		"runbooks/evil.yaml":     "only taskfleets.com/v1alpha1 Runbook and Schedule",
+		"runbooks/evil.yaml":     "only taskfleets.com/v1alpha1 Runbook, Schedule and Webhook",
 		"runbooks/other-ns.yaml": "not this project's",
 		"runbooks/typo.yaml":     "unknownField",
 		"runbooks/dup.yaml":      "also defined in runbooks/hello.yaml",
@@ -183,5 +183,27 @@ func TestReadClonesTheBranch(t *testing.T) {
 	}
 	if _, _, err := f.Read(context.Background(), dir, "main", "missing"); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("missing path: %v", err)
+	}
+}
+
+func TestParseAppliesWebhooks(t *testing.T) {
+	files := []File{{Path: "runbooks/hooks/alerts.yaml", Content: []byte(`
+apiVersion: taskfleets.com/v1alpha1
+kind: Webhook
+metadata: {name: restart-on-alert}
+spec:
+  runbookRef: restart-app
+  forEach: "{.alerts[*]}"
+  params:
+  - {name: deployment, from: "{.labels.deployment}"}
+  tokenHash: sha256:` + strings.Repeat("ab", 32) + `
+`)}}
+	got := Parse(src, files)
+	if len(got.Problems) != 0 || len(got.Objects) != 1 {
+		t.Fatalf("parsed %+v", got)
+	}
+	wh, ok := got.Objects[0].(*tfv1.Webhook)
+	if !ok || wh.Namespace != "ops" || wh.Spec.RunbookRef != "restart-app" || wh.Labels[tfv1.LabelGitSource] != "main" {
+		t.Fatalf("webhook = %+v", got.Objects[0])
 	}
 }

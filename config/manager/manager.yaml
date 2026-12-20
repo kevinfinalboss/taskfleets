@@ -68,6 +68,16 @@ spec:
         image: controller:latest
         name: manager
         env:
+        # The controller reads its own pod to find its image, which steps use
+        # to hide secrets in the logs and collect outputs.
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
         # Users, roles and channels live in config.yaml of this Secret; the
         # session key keeps logins valid across restarts.
         - name: TASKFLEETS_SESSION_KEY

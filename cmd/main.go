@@ -35,11 +35,13 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -54,6 +56,8 @@ import (
 	"github.com/kevinfinalboss/taskfleets/internal/github"
 	"github.com/kevinfinalboss/taskfleets/internal/gitsync"
 	"github.com/kevinfinalboss/taskfleets/internal/notify"
+	"github.com/kevinfinalboss/taskfleets/internal/runner"
+	"github.com/kevinfinalboss/taskfleets/internal/tokens"
 	"github.com/kevinfinalboss/taskfleets/internal/web"
 	// +kubebuilder:scaffold:imports
 )
@@ -75,13 +79,33 @@ func init() {
 
 // nolint:gocyclo
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "hash-password" {
-		hashPassword()
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "hash-password":
+			hashPassword()
+			return
+		case "hash-token":
+			hashToken(os.Args[2:])
+			return
+		case "exec":
+			// wraps a step's command in its pod: hides secrets, keeps outputs
+			os.Exit(runner.Exec(os.Args[2:]))
+		case "install-tools":
+			if len(os.Args) != 3 {
+				fmt.Fprintln(os.Stderr, "usage: taskfleets install-tools <dir>")
+				os.Exit(2)
+			}
+			if err := runner.InstallTools(os.Args[2]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
 	}
 
 	var metricsAddr string
 	var runnerImage string
+	var toolsImage string
 	var demo bool
 	var webAddr string
 	var adminUser string
@@ -113,6 +137,9 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.StringVar(&runnerImage, "runner-image", defaultRunnerImage,
 		"Image that runs runbook scripts when a runbook sets no image of its own.")
+	flag.StringVar(&toolsImage, "tools-image", "",
+		"Image with the taskfleets binary, copied into each step's pod to hide secrets in the logs and collect "+
+			"outputs. Defaults to the controller's own image; set to none to run steps without it.")
 	flag.StringVar(&webAddr, "web-bind-address", ":8080",
 		"Address the web UI and API listen on. Set to 0 to turn them off.")
 	flag.StringVar(&adminUser, "admin-username", "admin",
@@ -223,10 +250,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	switch toolsImage {
+	case "none":
+		toolsImage = ""
+	case "":
+		if !demo {
+			toolsImage = ownImage(mgr.GetAPIReader())
+		}
+	}
+	if toolsImage == "" && !demo {
+		setupLog.Info("No tools image: steps run without secret masking and outputs")
+	}
 	var exec executor.Executor = &executor.JobExecutor{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
 		RunnerImage: runnerImage,
+		ToolsImage:  toolsImage,
 	}
 	pollInterval := 5 * time.Second
 	var logs web.LogSource
@@ -288,7 +327,10 @@ func main() {
 			setupLog.Error(err, "Failed to set up the web UI")
 			os.Exit(1)
 		}
-		server := &web.Server{Client: mgr.GetClient(), Auth: auth, Access: cfg, Logs: logs, Addr: webAddr}
+		server := &web.Server{
+			Client: mgr.GetClient(), Auth: auth, Access: cfg, Logs: logs, Addr: webAddr,
+			Reader: mgr.GetAPIReader(), TokenNamespace: os.Getenv("POD_NAMESPACE"),
+		}
 		if githubApp != nil {
 			server.GitHub = githubApp
 		}
@@ -370,6 +412,65 @@ func hashPassword() {
 		os.Exit(1)
 	}
 	fmt.Println(hash)
+}
+
+// hashToken prints the hash a Webhook's tokenHash takes. With --new it
+// makes a random token too and prints both.
+func hashToken(args []string) {
+	if len(args) == 1 && args[0] == "--new" {
+		tok := tokens.NewSecret()
+		fmt.Println("token:", tok)
+		fmt.Println("hash: ", tokens.Hash(tok))
+		return
+	}
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, "usage: taskfleets hash-token [--new]   (reads the token from stdin)")
+		os.Exit(2)
+	}
+	var token string
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, "Token: ")
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		token = string(b)
+	} else {
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		token = strings.TrimSpace(line)
+	}
+	if token == "" {
+		fmt.Fprintln(os.Stderr, "no token given")
+		os.Exit(1)
+	}
+	fmt.Println(tokens.Hash(token))
+}
+
+// ownImage is the image of the container this controller runs in, read
+// from its own pod, named by POD_NAME and POD_NAMESPACE.
+func ownImage(reader client.Reader) string {
+	name, ns := os.Getenv("POD_NAME"), os.Getenv("POD_NAMESPACE")
+	if name == "" || ns == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var pod corev1.Pod
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &pod); err != nil {
+		setupLog.Error(err, "Could not read the controller's own pod to find its image")
+		return ""
+	}
+	for _, c := range pod.Spec.Containers {
+		if c.Name == "manager" {
+			return c.Image
+		}
+	}
+	if len(pod.Spec.Containers) > 0 {
+		return pod.Spec.Containers[0].Image
+	}
+	return ""
 }
 
 // githubToken gives clones the App's token for repositories it is installed

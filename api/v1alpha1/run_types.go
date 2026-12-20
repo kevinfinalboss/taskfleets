@@ -47,11 +47,14 @@ const (
 	ReasonPodFailed       = "PodFailed"
 	ReasonRejected        = "Rejected"
 	ReasonCancelled       = "Cancelled"
+	ReasonStepFailed      = "StepFailed"
+	ReasonTooDeep         = "TooDeep"
 )
 
 // RunSpec is one execution of a runbook. What to run cannot change after
 // creation; only the approval decision and a cancel request can be added, once.
 // +kubebuilder:validation:XValidation:rule="self.runbookRef == oldSelf.runbookRef && has(self.params) == has(oldSelf.params) && (!has(self.params) || self.params == oldSelf.params) && has(self.requestedBy) == has(oldSelf.requestedBy) && (!has(self.requestedBy) || self.requestedBy == oldSelf.requestedBy)",message="a run cannot change; start a new one"
+// +kubebuilder:validation:XValidation:rule="has(self.secretParams) == has(oldSelf.secretParams) && (!has(self.secretParams) || self.secretParams == oldSelf.secretParams) && has(self.parent) == has(oldSelf.parent) && (!has(self.parent) || self.parent == oldSelf.parent) && has(self.trigger) == has(oldSelf.trigger) && (!has(self.trigger) || self.trigger == oldSelf.trigger)",message="a run cannot change; start a new one"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.approval) || (has(self.approval) && self.approval == oldSelf.approval)",message="the approval decision is final"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.cancel) || (has(self.cancel) && self.cancel == oldSelf.cancel)",message="the run is already cancelled"
 type RunSpec struct {
@@ -76,6 +79,102 @@ type RunSpec struct {
 	// Cancel asks to stop the run.
 	// +optional
 	Cancel *CancelRequest `json:"cancel,omitempty"`
+
+	// SecretParams holds the values of the runbook's secret params.
+	// +optional
+	SecretParams *SecretParams `json:"secretParams,omitempty"`
+
+	// Parent is set on runs a step of another run started.
+	// +optional
+	Parent *ParentRun `json:"parent,omitempty"`
+
+	// Trigger says what started the run, when it was not a person.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Trigger string `json:"trigger,omitempty"`
+}
+
+// SecretParams points to the Secret, in the run's namespace, that holds the
+// values of secret params, one key per param.
+type SecretParams struct {
+	// +kubebuilder:validation:MinLength=1
+	SecretName string `json:"secretName"`
+
+	// Names of the params the Secret has a value for.
+	// +listType=set
+	Names []string `json:"names"`
+}
+
+// ParentRun is the run, and its step, that started a run.
+type ParentRun struct {
+	// +kubebuilder:validation:MinLength=1
+	Run string `json:"run"`
+	// +kubebuilder:validation:MinLength=1
+	Step string `json:"step"`
+	// Depth counts the runs above this one, to stop runbooks that call each
+	// other forever.
+	// +kubebuilder:validation:Minimum=1
+	Depth int32 `json:"depth"`
+}
+
+// StepPhase is where a step is.
+// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed;Skipped
+type StepPhase string
+
+const (
+	StepPending   StepPhase = "Pending"
+	StepRunning   StepPhase = "Running"
+	StepSucceeded StepPhase = "Succeeded"
+	StepFailed    StepPhase = "Failed"
+	StepSkipped   StepPhase = "Skipped"
+)
+
+// Finished reports whether the step is over.
+func (p StepPhase) Finished() bool {
+	return p == StepSucceeded || p == StepFailed || p == StepSkipped
+}
+
+// StepStatus is how one step went.
+type StepStatus struct {
+	Name string `json:"name"`
+
+	// +optional
+	Phase StepPhase `json:"phase,omitempty"`
+
+	// +optional
+	Reason string `json:"reason,omitempty"`
+
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// JobName runs a script or command step.
+	// +optional
+	JobName string `json:"jobName,omitempty"`
+
+	// PodName is the pod of the last attempt, where the logs are.
+	// +optional
+	PodName string `json:"podName,omitempty"`
+
+	// RunName is the run a step that runs another runbook started.
+	// +optional
+	RunName string `json:"runName,omitempty"`
+
+	// +optional
+	ExitCode *int32 `json:"exitCode,omitempty"`
+
+	// Attempts made, retries included.
+	// +optional
+	Attempts int32 `json:"attempts,omitempty"`
+
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// +optional
+	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
+
+	// Outputs the step wrote to $TF_OUTPUTS.
+	// +optional
+	Outputs map[string]string `json:"outputs,omitempty"`
 }
 
 // Decision approves or rejects a run.
@@ -141,6 +240,12 @@ type RunStatus struct {
 	// CompletionTime is when the run finished.
 	// +optional
 	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
+
+	// Steps is how each step went, in order.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Steps []StepStatus `json:"steps,omitempty"`
 }
 
 // +kubebuilder:object:root=true

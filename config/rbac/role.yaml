@@ -20,6 +20,12 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+- apiGroups:
   - batch
   resources:
   - jobs
@@ -53,6 +59,7 @@ rules:
   - runbooks/status
   - runs/status
   - schedules/status
+  - webhooks/status
   verbs:
   - get
   - patch
@@ -63,6 +70,7 @@ rules:
   - runbooks
   - runs
   - schedules
+  - webhooks
   verbs:
   - create
   - delete

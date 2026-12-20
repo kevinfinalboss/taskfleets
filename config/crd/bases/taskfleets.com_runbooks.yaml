@@ -53,8 +53,8 @@ spec:
           spec:
             description: |-
               RunbookSpec defines what a runbook runs and which inputs it takes.
-              Set Script to run a shell script in the runner image, or Command to run a
-              command of your own image. One of the two is required.
+              Set Script to run a shell script in the runner image, Command to run a
+              command of your own image, or Steps for several of them in order.
             properties:
               approval:
                 description: Approval, when required, holds each run until someone
@@ -83,6 +83,49 @@ spec:
               description:
                 description: Description of what the runbook does.
                 type: string
+              env:
+                description: Env sets variables for every step.
+                items:
+                  description: |-
+                    EnvVar is an environment variable of a runbook's steps, set to a value or
+                    read from a key of a Secret in the runbook's namespace. Values read from a
+                    Secret are hidden in the logs.
+                  properties:
+                    name:
+                      description: Name of the variable. Names starting with TF_ are
+                        taskfleets' own.
+                      maxLength: 128
+                      pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                      type: string
+                      x-kubernetes-validations:
+                      - message: names starting with TF_ are reserved
+                        rule: '!self.startsWith(''TF_'')'
+                    secret:
+                      description: Secret reads the value from a Secret.
+                      properties:
+                        key:
+                          minLength: 1
+                          type: string
+                        name:
+                          minLength: 1
+                          type: string
+                      required:
+                      - key
+                      - name
+                      type: object
+                    value:
+                      description: Value of the variable.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set either value or secret
+                    rule: has(self.value) != has(self.secret)
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               folder:
                 description: |-
                   Folder places the runbook in the catalog, such as "database/backups".
@@ -178,14 +221,26 @@ spec:
                       - number
                       - boolean
                       - choice
+                      - secret
                       type: string
                   required:
                   - name
                   type: object
+                  x-kubernetes-validations:
+                  - message: secret params cannot have a default
+                    rule: '!has(self.type) || self.type != ''secret'' || !has(self.default)'
                 type: array
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              retries:
+                description: |-
+                  Retries runs a failed script or command again, up to this many times.
+                  With steps, set retries on each step.
+                format: int32
+                maximum: 10
+                minimum: 0
+                type: integer
               script:
                 description: |-
                   Script is a shell script run with `sh -ec` in Image, or in the runner
@@ -196,6 +251,135 @@ spec:
                   ServiceAccountName the run's pod uses. Give each runbook its own
                   account with only the permissions it needs.
                 type: string
+              steps:
+                description: Steps run one after the other, each in its own pod.
+                items:
+                  description: |-
+                    Step is one part of a runbook. Each step runs in a pod of its own, after
+                    the one before it ends, and has its own logs.
+                  properties:
+                    command:
+                      description: Command and its arguments.
+                      items:
+                        type: string
+                      type: array
+                    continueOnError:
+                      description: |-
+                        ContinueOnError lets the steps after this one run as if it had
+                        succeeded, and does not fail the run.
+                      type: boolean
+                    env:
+                      description: Env adds variables to this step only.
+                      items:
+                        description: |-
+                          EnvVar is an environment variable of a runbook's steps, set to a value or
+                          read from a key of a Secret in the runbook's namespace. Values read from a
+                          Secret are hidden in the logs.
+                        properties:
+                          name:
+                            description: Name of the variable. Names starting with
+                              TF_ are taskfleets' own.
+                            maxLength: 128
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: names starting with TF_ are reserved
+                              rule: '!self.startsWith(''TF_'')'
+                          secret:
+                            description: Secret reads the value from a Secret.
+                            properties:
+                              key:
+                                minLength: 1
+                                type: string
+                              name:
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            - name
+                            type: object
+                          value:
+                            description: Value of the variable.
+                            type: string
+                        required:
+                        - name
+                        type: object
+                        x-kubernetes-validations:
+                        - message: set either value or secret
+                          rule: has(self.value) != has(self.secret)
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    image:
+                      description: Image runs the step; defaults to the runbook's
+                        image.
+                      type: string
+                    name:
+                      description: Name of the step, unique in the runbook.
+                      pattern: ^[a-z][a-z0-9-]{0,39}$
+                      type: string
+                    params:
+                      additionalProperties:
+                        type: string
+                      description: |-
+                        Params of the other runbook. Values can use $(params.<name>) and
+                        $(steps.<step>.outputs.<key>).
+                      type: object
+                    retries:
+                      description: |-
+                        Retries runs a failed step again, up to this many times, waiting 10s,
+                        20s, 40s and so on between attempts.
+                      format: int32
+                      maximum: 10
+                      minimum: 0
+                      type: integer
+                    runbook:
+                      description: |-
+                        Runbook runs another runbook of the same namespace as this step, as a
+                        run of its own that follows that runbook's rules, approval included.
+                      maxLength: 63
+                      type: string
+                    script:
+                      description: Script is a shell script run with `sh -ec`.
+                      type: string
+                    serviceAccountName:
+                      description: ServiceAccountName of the step's pod; defaults
+                        to the runbook's.
+                      type: string
+                    timeoutSeconds:
+                      description: |-
+                        TimeoutSeconds stops the step, retries included; defaults to the
+                        runbook's timeout.
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    when:
+                      description: When decides whether the step runs. Defaults to
+                        OnSuccess.
+                      enum:
+                      - OnSuccess
+                      - OnFailure
+                      - Always
+                      type: string
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set one of script, command or runbook
+                    rule: '[has(self.script), has(self.command), has(self.runbook)].filter(x,
+                      x).size() == 1'
+                  - message: params are for steps that run another runbook
+                    rule: '!has(self.params) || has(self.runbook)'
+                  - message: a step that runs another runbook takes only params, when
+                      and continueOnError
+                    rule: '!has(self.runbook) || (!has(self.image) && !has(self.env)
+                      && !has(self.serviceAccountName) && !has(self.retries))'
+                maxItems: 20
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               tags:
                 description: Tags group runbooks in the catalog.
                 items:
@@ -209,8 +393,11 @@ spec:
                 type: integer
             type: object
             x-kubernetes-validations:
-            - message: set either script or command
-              rule: has(self.script) != has(self.command)
+            - message: set one of script, command or steps
+              rule: '[has(self.script), has(self.command), has(self.steps)].filter(x,
+                x).size() == 1'
+            - message: with steps, set retries on each step
+              rule: '!has(self.steps) || !has(self.retries)'
           status:
             description: RunbookStatus defines the observed state of Runbook.
             properties:

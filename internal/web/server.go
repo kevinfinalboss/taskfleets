@@ -44,6 +44,12 @@ type Server struct {
 	Logs   LogSource
 	Addr   string
 
+	// Reader reads Secrets straight from the API server, uncached.
+	Reader client.Reader
+	// TokenNamespace holds the Secret with API token hashes: the namespace
+	// taskfleets runs in. Empty turns API tokens off.
+	TokenNamespace string
+
 	// UI overrides the embedded frontend; tests use it.
 	UI fs.FS
 }
@@ -74,6 +80,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/schedules", s.authed(s.listSchedules))
 	mux.Handle("POST /api/schedules/{ns}/{name}/suspend", s.authed(s.suspend(true)))
 	mux.Handle("POST /api/schedules/{ns}/{name}/resume", s.authed(s.suspend(false)))
+	mux.Handle("GET /api/tokens", s.authed(s.listTokens))
+	mux.Handle("POST /api/tokens", s.authed(s.createToken))
+	mux.Handle("DELETE /api/tokens/{id}", s.authed(s.deleteToken))
+	mux.Handle("GET /api/webhooks", s.authed(s.listWebhooks))
+	mux.Handle("POST /api/webhooks/{ns}/{name}/token", s.authed(s.newWebhookToken))
+	mux.HandleFunc("POST /hooks/{ns}/{name}", s.callHook)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "no such API endpoint")
 	})
@@ -111,6 +123,8 @@ type meResponse struct {
 	User string      `json:"user"`
 	Role config.Role `json:"role"`
 	Demo bool        `json:"demo"`
+	// Tokens says whether the user can make API tokens.
+	Tokens bool `json:"tokens"`
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +133,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "log in to continue")
 		return
 	}
-	writeJSON(w, http.StatusOK, meResponse{User: user.Name, Role: user.Role, Demo: s.Auth.Demo})
+	writeJSON(w, http.StatusOK, meResponse{User: user.Name, Role: user.Role, Demo: s.Auth.Demo, Tokens: s.tokensEnabled()})
 }
 
 type loginRequest struct {
@@ -146,7 +160,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Auth.Issue(w, r, user.Name)
 	audit(r, "login", "", "ok", "user", user.Name)
-	writeJSON(w, http.StatusOK, meResponse{User: user.Name, Role: user.Role})
+	writeJSON(w, http.StatusOK, meResponse{User: user.Name, Role: user.Role, Tokens: s.tokensEnabled()})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -156,14 +170,27 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 type userKey struct{}
 
+// authed lets in requests with a session cookie, or with a personal API
+// token as a Bearer token.
 func (s *Server) authed(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		if tok := bearer(r); tok != "" {
+			user, ok := s.tokenUser(ctx, tok)
+			if !ok {
+				writeError(w, http.StatusUnauthorized, "the API token is wrong, revoked or its user no longer exists")
+				return
+			}
+			ctx = context.WithValue(ctx, viaTokenKey{}, true)
+			h(w, r.WithContext(context.WithValue(ctx, userKey{}, user)))
+			return
+		}
 		user, ok := s.Auth.User(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "log in to continue")
 			return
 		}
-		h(w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
+		h(w, r.WithContext(context.WithValue(ctx, userKey{}, user)))
 	})
 }
 
@@ -207,6 +234,11 @@ type RunbookDetail struct {
 	TimeoutSeconds     int64        `json:"timeoutSeconds"`
 	HistoryLimit       int32        `json:"historyLimit"`
 	Runs               []RunSummary `json:"runs"`
+	Steps              []tfv1.Step  `json:"steps"`
+	// Env lists the runbook's variables; secret ones show where they come
+	// from, never their value.
+	Env      []tfv1.EnvVar    `json:"env"`
+	Webhooks []WebhookSummary `json:"webhooks"`
 
 	Approval  *tfv1.ApprovalPolicy `json:"approval,omitempty"`
 	Notify    []tfv1.Notification  `json:"notify"`
@@ -289,7 +321,21 @@ func (s *Server) getRunbook(w http.ResponseWriter, r *http.Request) {
 		TimeoutSeconds:     rb.Spec.TimeoutSeconds,
 		HistoryLimit:       rb.Spec.HistoryLimit,
 		Runs:               runs,
+		Steps:              rb.Spec.Steps,
+		Env:                rb.Spec.Env,
 	}
+	if detail.Steps == nil {
+		detail.Steps = []tfv1.Step{}
+	}
+	if detail.Env == nil {
+		detail.Env = []tfv1.EnvVar{}
+	}
+	hooks, err := s.webhooks(r, client.InNamespace(rb.Namespace))
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	detail.Webhooks = slices.DeleteFunc(hooks, func(h WebhookSummary) bool { return h.Runbook != rb.Name })
 	if detail.Params == nil {
 		detail.Params = []tfv1.Param{}
 	}
@@ -328,6 +374,9 @@ func (s *Server) runbook(w http.ResponseWriter, r *http.Request) (*tfv1.Runbook,
 
 type startRequest struct {
 	Params map[string]string `json:"params"`
+	// SecretParams are the values of secret params. They go to a Secret
+	// owned by the run, never into the run itself.
+	SecretParams map[string]string `json:"secretParams"`
 }
 
 type startResponse struct {
@@ -349,28 +398,97 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	s.create(w, r, rb, req.Params)
+	s.create(w, r, rb, req.Params, req.SecretParams)
 }
 
-// create checks the params up front, so the form can show the problems
-// instead of creating a run that fails at once.
-func (s *Server) create(w http.ResponseWriter, r *http.Request, rb *tfv1.Runbook, values map[string]string) {
+// invalidRun is a run the runbook would refuse; the caller can fix it.
+type invalidRun struct{ msg string }
+
+func (e invalidRun) Error() string { return e.msg }
+
+// newRun describes a run of rb, checking the params up front, so a form can
+// show the problems instead of creating a run that fails at once.
+func newRun(rb *tfv1.Runbook, values, secrets map[string]string, by, trigger string) (*tfv1.Run, map[string]string, error) {
+	var problems []string
 	if _, err := params.Resolve(rb.Spec.Params, values); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, err.Error())
-		return
+		problems = append(problems, err.Error())
+	}
+	secrets = nonEmpty(secrets)
+	if err := checkSecretValues(rb, secrets); err != nil {
+		problems = append(problems, err.Error())
+	}
+	if len(problems) > 0 {
+		return nil, nil, invalidRun{strings.Join(problems, "; ")}
 	}
 	run := &tfv1.Run{
 		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: rb.Name + "-",
-			Namespace:    rb.Namespace,
+			Name:      runName(rb.Name),
+			Namespace: rb.Namespace,
 			Labels: map[string]string{
 				executor.LabelRunbook:   rb.Name,
 				executor.LabelManagedBy: executor.ManagedBy,
 			},
 		},
-		Spec: tfv1.RunSpec{RunbookRef: rb.Name, Params: values, RequestedBy: userOf(r).Name},
+		Spec: tfv1.RunSpec{RunbookRef: rb.Name, Params: values, RequestedBy: by, Trigger: trigger},
 	}
-	if err := s.Client.Create(r.Context(), run); err != nil {
+	if len(secrets) > 0 {
+		names := make([]string, 0, len(secrets))
+		for k := range secrets {
+			names = append(names, k)
+		}
+		slices.Sort(names)
+		run.Spec.SecretParams = &tfv1.SecretParams{SecretName: run.Name + "-params", Names: names}
+	}
+	return run, secrets, nil
+}
+
+// save creates the run and, after it, the Secret with its secret params,
+// owned by the run. The controller waits for the Secret's pods to find it;
+// if it cannot be made, the run goes away again.
+func (s *Server) save(ctx context.Context, run *tfv1.Run, secrets map[string]string) error {
+	for range 3 {
+		err := s.Client.Create(ctx, run)
+		if apierrors.IsAlreadyExists(err) {
+			// a name taken by chance: pick another
+			run.Name = runName(run.Spec.RunbookRef)
+			if run.Spec.SecretParams != nil {
+				run.Spec.SecretParams.SecretName = run.Name + "-params"
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if run.Spec.SecretParams == nil {
+			return nil
+		}
+		if err := s.Client.Create(ctx, secretFor(run, secrets)); err != nil {
+			_ = s.Client.Delete(ctx, run)
+			return fmt.Errorf("saving the secret params: %w", err)
+		}
+		return nil
+	}
+	return errors.New("could not pick a free name for the run")
+}
+
+// create starts a run for a person.
+func (s *Server) create(w http.ResponseWriter, r *http.Request, rb *tfv1.Runbook, values, secrets map[string]string) {
+	problem, err := s.childProblem(r, rb)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	if problem != "" {
+		audit(r, "run", rb.Namespace+"/"+rb.Name, "denied", "why", problem)
+		writeError(w, http.StatusForbidden, "you cannot run this runbook: "+problem)
+		return
+	}
+	run, secrets, err := newRun(rb, values, secrets, userOf(r).Name, "")
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := s.save(r.Context(), run, secrets); err != nil {
 		writeInternal(w, r, err)
 		return
 	}
@@ -388,6 +506,7 @@ type RunSummary struct {
 	Phase          tfv1.RunPhase `json:"phase"`
 	Reason         string        `json:"reason,omitempty"`
 	RequestedBy    string        `json:"requestedBy,omitempty"`
+	Trigger        string        `json:"trigger,omitempty"`
 	CreatedAt      time.Time     `json:"createdAt"`
 	StartTime      *time.Time    `json:"startTime,omitempty"`
 	CompletionTime *time.Time    `json:"completionTime,omitempty"`
@@ -400,6 +519,11 @@ type RunDetail struct {
 	Message  string            `json:"message,omitempty"`
 	ExitCode *int32            `json:"exitCode,omitempty"`
 	PodName  string            `json:"podName,omitempty"`
+	// Steps of the run, in order; one, named main, for runbooks without.
+	Steps []tfv1.StepStatus `json:"steps"`
+	// SecretParams names the secret params the run was given.
+	SecretParams []string        `json:"secretParams,omitempty"`
+	Parent       *tfv1.ParentRun `json:"parent,omitempty"`
 
 	Approval         *tfv1.Decision      `json:"approval,omitempty"`
 	Cancel           *tfv1.CancelRequest `json:"cancel,omitempty"`
@@ -421,6 +545,7 @@ func summarizeRun(run *tfv1.Run) RunSummary {
 		Phase:          phase,
 		Reason:         run.Status.Reason,
 		RequestedBy:    run.Spec.RequestedBy,
+		Trigger:        run.Spec.Trigger,
 		CreatedAt:      run.CreationTimestamp.Time,
 		StartTime:      timePtr(run.Status.StartTime),
 		CompletionTime: timePtr(run.Status.CompletionTime),
@@ -510,13 +635,30 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 		Message:          run.Status.Message,
 		ExitCode:         run.Status.ExitCode,
 		PodName:          run.Status.PodName,
+		Steps:            stepsOrEmpty(run),
+		SecretParams:     secretNames(run),
+		Parent:           run.Spec.Parent,
 		Approval:         run.Spec.Approval,
 		Cancel:           run.Spec.Cancel,
 		RequiresApproval: rb != nil && rb.Spec.Approval != nil && rb.Spec.Approval.Required,
 		CanApprove:       s.canApprove(user, role, run, rb) == nil,
 		CanCancel:        s.canCancel(user, role, run) == nil,
-		CanRerun:         role.CanRun() && rb != nil,
+		CanRerun:         role.CanRun() && rb != nil && run.Spec.SecretParams == nil,
 	})
+}
+
+func stepsOrEmpty(run *tfv1.Run) []tfv1.StepStatus {
+	if steps := viewSteps(run); steps != nil {
+		return steps
+	}
+	return []tfv1.StepStatus{}
+}
+
+func secretNames(run *tfv1.Run) []string {
+	if run.Spec.SecretParams == nil {
+		return nil
+	}
+	return run.Spec.SecretParams.Names
 }
 
 func (s *Server) rerun(w http.ResponseWriter, r *http.Request) {
@@ -537,7 +679,11 @@ func (s *Server) rerun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "your role can see this run but not start it again")
 		return
 	}
-	s.create(w, r, rb, run.Spec.Params)
+	if run.Spec.SecretParams != nil {
+		writeError(w, http.StatusConflict, "this run had secret params, which are not kept for reruns; start a new run and enter them again")
+		return
+	}
+	s.create(w, r, rb, run.Spec.Params, nil)
 }
 
 // streamLogs sends the run's log lines as server-sent events: "line" for each
@@ -567,9 +713,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
 		flusher.Flush()
 	}
-	err := s.Logs.Stream(r.Context(), key, func(line string) { send("line", line) })
+	err := s.Logs.Stream(r.Context(), key, r.URL.Query().Get("step"), func(line string) { send("line", line) })
 	switch {
-	case errors.Is(err, ErrLogsGone):
+	case errors.Is(err, ErrLogsGone), errors.Is(err, ErrNoStep):
 		send("gone", err.Error())
 	case err != nil && r.Context().Err() == nil:
 		logf.FromContext(r.Context()).Error(err, "streaming logs", "run", key.String())

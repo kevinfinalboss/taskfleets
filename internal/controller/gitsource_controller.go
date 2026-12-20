@@ -70,6 +70,7 @@ type GitSourceReconciler struct {
 // +kubebuilder:rbac:groups=taskfleets.com,resources=gitsources/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runbooks,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=taskfleets.com,resources=schedules,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=taskfleets.com,resources=webhooks,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile syncs one GitSource.
 func (r *GitSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -103,7 +104,7 @@ func (r *GitSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	parsed := gitsync.Parse(gitsync.Source{Namespace: gs.Namespace, Name: gs.Name, Dir: gs.Spec.Path, Commit: commit}, files)
 	problems := parsed.Problems
 	want := map[string]bool{}
-	var runbooks, schedules int32
+	var runbooks, schedules, webhooks int32
 	for _, obj := range parsed.Objects {
 		kind := obj.GetObjectKind().GroupVersionKind().Kind
 		key := kind + "/" + obj.GetName()
@@ -114,9 +115,12 @@ func (r *GitSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			})
 			continue
 		}
-		if kind == "Runbook" {
+		switch kind {
+		case "Runbook":
 			runbooks++
-		} else {
+		case "Webhook":
+			webhooks++
+		default:
 			schedules++
 		}
 	}
@@ -137,12 +141,12 @@ func (r *GitSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	now := metav1.NewTime(r.now())
 	gs.Status.Commit = commit
 	gs.Status.LastSyncTime = &now
-	gs.Status.Runbooks, gs.Status.Schedules = runbooks, schedules
+	gs.Status.Runbooks, gs.Status.Schedules, gs.Status.Webhooks = runbooks, schedules, webhooks
 	gs.Status.Problems = problems
 	gs.Status.Message = ""
 	if before.Commit != commit {
 		r.event(&gs, corev1.EventTypeNormal, "Synced", "Sync",
-			fmt.Sprintf("applied %d runbooks and %d schedules from %s", runbooks, schedules, short(commit)))
+			fmt.Sprintf("applied %d runbooks, %d schedules and %d webhooks from %s", runbooks, schedules, webhooks, short(commit)))
 	}
 	return ctrl.Result{RequeueAfter: interval}, r.saveStatus(ctx, &gs, before)
 }
@@ -196,7 +200,16 @@ func (r *GitSourceReconciler) prune(ctx context.Context, gs *tfv1.GitSource, wan
 	if err := r.List(ctx, &scs, client.InNamespace(gs.Namespace), sel); err != nil {
 		return err
 	}
+	var whs tfv1.WebhookList
+	if err := r.List(ctx, &whs, client.InNamespace(gs.Namespace), sel); err != nil {
+		return err
+	}
 	var stale []client.Object
+	for i := range whs.Items {
+		if !want["Webhook/"+whs.Items[i].Name] {
+			stale = append(stale, &whs.Items[i])
+		}
+	}
 	for i := range rbs.Items {
 		if !want["Runbook/"+rbs.Items[i].Name] {
 			stale = append(stale, &rbs.Items[i])
@@ -221,8 +234,11 @@ func (r *GitSourceReconciler) prune(ctx context.Context, gs *tfv1.GitSource, wan
 }
 
 func kindOf(obj client.Object) string {
-	if _, ok := obj.(*tfv1.Runbook); ok {
+	switch obj.(type) {
+	case *tfv1.Runbook:
 		return "Runbook"
+	case *tfv1.Webhook:
+		return "Webhook"
 	}
 	return "Schedule"
 }

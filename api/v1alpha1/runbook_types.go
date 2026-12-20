@@ -23,7 +23,7 @@ import (
 
 // ParamType is the type of a runbook parameter. It decides how the value is
 // validated and which form field the UI shows.
-// +kubebuilder:validation:Enum=string;number;boolean;choice
+// +kubebuilder:validation:Enum=string;number;boolean;choice;secret
 type ParamType string
 
 const (
@@ -31,11 +31,15 @@ const (
 	ParamNumber  ParamType = "number"
 	ParamBoolean ParamType = "boolean"
 	ParamChoice  ParamType = "choice"
+	// ParamSecret values are kept in a Secret owned by the run, never in the
+	// Run itself, and are hidden in the logs.
+	ParamSecret ParamType = "secret"
 )
 
 // Param declares one input of a runbook. Values reach the container as the
 // environment variable TF_PARAM_<NAME>, with the name upper-cased and dashes
 // turned into underscores.
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'secret' || !has(self.default)",message="secret params cannot have a default"
 type Param struct {
 	// Name of the parameter: lower case letters, digits and dashes.
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]{0,62}$`
@@ -67,10 +71,119 @@ type Param struct {
 	Pattern string `json:"pattern,omitempty"`
 }
 
+// EnvVar is an environment variable of a runbook's steps, set to a value or
+// read from a key of a Secret in the runbook's namespace. Values read from a
+// Secret are hidden in the logs.
+// +kubebuilder:validation:XValidation:rule="has(self.value) != has(self.secret)",message="set either value or secret"
+type EnvVar struct {
+	// Name of the variable. Names starting with TF_ are taskfleets' own.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:XValidation:rule="!self.startsWith('TF_')",message="names starting with TF_ are reserved"
+	Name string `json:"name"`
+
+	// Value of the variable.
+	// +optional
+	Value *string `json:"value,omitempty"`
+
+	// Secret reads the value from a Secret.
+	// +optional
+	Secret *SecretKey `json:"secret,omitempty"`
+}
+
+// SecretKey is one key of a Secret in the same namespace.
+type SecretKey struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinLength=1
+	Key string `json:"key"`
+}
+
+// StepWhen decides whether a step runs, given how the steps before it went.
+// +kubebuilder:validation:Enum=OnSuccess;OnFailure;Always
+type StepWhen string
+
+const (
+	// WhenOnSuccess runs the step if no step before it failed.
+	WhenOnSuccess StepWhen = "OnSuccess"
+	// WhenOnFailure runs the step only if a step before it failed: cleanup,
+	// rollback or a notification.
+	WhenOnFailure StepWhen = "OnFailure"
+	// WhenAlways runs the step either way.
+	WhenAlways StepWhen = "Always"
+)
+
+// Step is one part of a runbook. Each step runs in a pod of its own, after
+// the one before it ends, and has its own logs.
+// +kubebuilder:validation:XValidation:rule="[has(self.script), has(self.command), has(self.runbook)].filter(x, x).size() == 1",message="set one of script, command or runbook"
+// +kubebuilder:validation:XValidation:rule="!has(self.params) || has(self.runbook)",message="params are for steps that run another runbook"
+// +kubebuilder:validation:XValidation:rule="!has(self.runbook) || (!has(self.image) && !has(self.env) && !has(self.serviceAccountName) && !has(self.retries))",message="a step that runs another runbook takes only params, when and continueOnError"
+type Step struct {
+	// Name of the step, unique in the runbook.
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]{0,39}$`
+	Name string `json:"name"`
+
+	// Script is a shell script run with `sh -ec`.
+	// +optional
+	Script *string `json:"script,omitempty"`
+
+	// Command and its arguments.
+	// +optional
+	Command []string `json:"command,omitempty"`
+
+	// Runbook runs another runbook of the same namespace as this step, as a
+	// run of its own that follows that runbook's rules, approval included.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	Runbook string `json:"runbook,omitempty"`
+
+	// Params of the other runbook. Values can use $(params.<name>) and
+	// $(steps.<step>.outputs.<key>).
+	// +optional
+	Params map[string]string `json:"params,omitempty"`
+
+	// Image runs the step; defaults to the runbook's image.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// ServiceAccountName of the step's pod; defaults to the runbook's.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
+	// Env adds variables to this step only.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Env []EnvVar `json:"env,omitempty"`
+
+	// TimeoutSeconds stops the step, retries included; defaults to the
+	// runbook's timeout.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	TimeoutSeconds int64 `json:"timeoutSeconds,omitempty"`
+
+	// Retries runs a failed step again, up to this many times, waiting 10s,
+	// 20s, 40s and so on between attempts.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=10
+	Retries int32 `json:"retries,omitempty"`
+
+	// When decides whether the step runs. Defaults to OnSuccess.
+	// +optional
+	When StepWhen `json:"when,omitempty"`
+
+	// ContinueOnError lets the steps after this one run as if it had
+	// succeeded, and does not fail the run.
+	// +optional
+	ContinueOnError bool `json:"continueOnError,omitempty"`
+}
+
 // RunbookSpec defines what a runbook runs and which inputs it takes.
-// Set Script to run a shell script in the runner image, or Command to run a
-// command of your own image. One of the two is required.
-// +kubebuilder:validation:XValidation:rule="has(self.script) != has(self.command)",message="set either script or command"
+// Set Script to run a shell script in the runner image, Command to run a
+// command of your own image, or Steps for several of them in order.
+// +kubebuilder:validation:XValidation:rule="[has(self.script), has(self.command), has(self.steps)].filter(x, x).size() == 1",message="set one of script, command or steps"
+// +kubebuilder:validation:XValidation:rule="!has(self.steps) || !has(self.retries)",message="with steps, set retries on each step"
 type RunbookSpec struct {
 	// Description of what the runbook does.
 	// +optional
@@ -102,6 +215,26 @@ type RunbookSpec struct {
 	// Command and its arguments, run in Image.
 	// +optional
 	Command []string `json:"command,omitempty"`
+
+	// Steps run one after the other, each in its own pod.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=20
+	Steps []Step `json:"steps,omitempty"`
+
+	// Env sets variables for every step.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Env []EnvVar `json:"env,omitempty"`
+
+	// Retries runs a failed script or command again, up to this many times.
+	// With steps, set retries on each step.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=10
+	Retries int32 `json:"retries,omitempty"`
 
 	// Image runs the script or command. Defaults to the runner image the
 	// controller is configured with.

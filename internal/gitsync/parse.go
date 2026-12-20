@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +17,10 @@ import (
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
 )
+
+// Kinds a repository can hold. Nothing else: a repository must not be able
+// to create service accounts, roles or anything else in the cluster.
+var Kinds = []string{"Runbook", "Schedule", "Webhook"}
 
 // Problem is a file or object that cannot be applied.
 type Problem = tfv1.SyncProblem
@@ -38,8 +43,8 @@ type Source struct {
 	Commit    string
 }
 
-// Parse turns the files into Runbooks and Schedules for the source's
-// namespace. Only those two kinds are accepted: a repository must not be able
+// Parse turns the files into Runbooks, Schedules and Webhooks for the
+// source's namespace. Only those kinds are accepted: a repository must not be able
 // to create service accounts, roles or anything else in the cluster.
 func Parse(src Source, files []File) Parsed {
 	out := Parsed{BrokenFiles: map[string]bool{}}
@@ -128,8 +133,8 @@ func parseDoc(src Source, dir, file string, doc []byte) (client.Object, string) 
 	if err := yaml.Unmarshal(doc, &tn); err != nil {
 		return nil, "not valid YAML: " + err.Error()
 	}
-	if tn.APIVersion != tfv1.GroupVersion.String() || tn.Kind != "Runbook" && tn.Kind != "Schedule" {
-		return nil, fmt.Sprintf("only %s Runbook and Schedule are applied, not %s %s",
+	if tn.APIVersion != tfv1.GroupVersion.String() || !slices.Contains(Kinds, tn.Kind) {
+		return nil, fmt.Sprintf("only %s Runbook, Schedule and Webhook are applied, not %s %s",
 			tfv1.GroupVersion.String(), tn.APIVersion, tn.Kind)
 	}
 	if tn.Metadata.Name == "" {
@@ -157,6 +162,13 @@ func parseDoc(src Source, dir, file string, doc []byte) (client.Object, string) 
 		}
 		sc.Status = tfv1.ScheduleStatus{}
 		obj = sc
+	case "Webhook":
+		wh := &tfv1.Webhook{}
+		if err := yaml.UnmarshalStrict(doc, wh); err != nil {
+			return nil, err.Error()
+		}
+		wh.Status = tfv1.WebhookStatus{}
+		obj = wh
 	}
 	obj.GetObjectKind().SetGroupVersionKind(tfv1.GroupVersion.WithKind(tn.Kind))
 	// only what the file says, plus where it came from
@@ -179,6 +191,8 @@ func parseDoc(src Source, dir, file string, doc []byte) (client.Object, string) 
 	case *tfv1.Runbook:
 		o.ObjectMeta = meta
 	case *tfv1.Schedule:
+		o.ObjectMeta = meta
+	case *tfv1.Webhook:
 		o.ObjectMeta = meta
 	}
 	return obj, ""

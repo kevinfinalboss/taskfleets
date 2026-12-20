@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -26,11 +27,14 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
@@ -63,7 +67,7 @@ type RunReconciler struct {
 	Notifier Notifier
 }
 
-// +kubebuilder:rbac:groups=taskfleets.com,resources=runs,verbs=get;list;watch;update;patch;delete
+// +kubebuilder:rbac:groups=taskfleets.com,resources=runs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runbooks,verbs=get;list;watch
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runbooks/status,verbs=get;update;patch
@@ -73,8 +77,6 @@ type RunReconciler struct {
 
 // Reconcile moves a run one step forward.
 func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
 	var run tfv1.Run
 	if err := r.Get(ctx, req.NamespacedName, &run); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -103,45 +105,21 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 
-	if run.Status.JobName == "" {
+	if !started(&run) {
 		return r.start(ctx, &run, &runbook)
 	}
+	legacySteps(&run)
 
 	if c := run.Spec.Cancel; c != nil {
-		if err := r.Executor.Cancel(ctx, &run); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, r.finish(ctx, &run, &runbook, tfv1.ReasonCancelled, "cancelled by "+c.By)
+		return ctrl.Result{}, r.cancelSteps(ctx, &run, &runbook, c.By)
 	}
-
-	before := run.Status.Phase
-	obs, err := r.Executor.Observe(ctx, &run)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if changed := apply(&run.Status, obs); changed {
-		if err := r.Status().Update(ctx, &run); err != nil {
-			return ctrl.Result{}, err
-		}
-		if run.Status.Phase != before {
-			r.transitioned(&run, &runbook)
-		}
-		if err := r.recordLastRun(ctx, &runbook, &run); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	if run.Status.Phase.Finished() {
-		log.Info("run finished", "phase", run.Status.Phase, "reason", run.Status.Reason)
-		return ctrl.Result{}, r.prune(ctx, &runbook)
-	}
-	return ctrl.Result{RequeueAfter: r.PollInterval}, nil
+	return r.advance(ctx, &run, &runbook)
 }
 
 // start runs the checks that come before a run starts: its params, a cancel
 // request, and the approval the runbook may need. Then it starts it.
 func (r *RunReconciler) start(ctx context.Context, run *tfv1.Run, runbook *tfv1.Runbook) (ctrl.Result, error) {
-	resolved, err := params.Resolve(runbook.Spec.Params, run.Spec.Params)
-	if err != nil {
+	if _, err := params.Resolve(runbook.Spec.Params, run.Spec.Params); err != nil {
 		return ctrl.Result{}, r.finish(ctx, run, runbook, tfv1.ReasonInvalidParams, err.Error())
 	}
 	if c := run.Spec.Cancel; c != nil {
@@ -175,19 +153,17 @@ func (r *RunReconciler) start(ctx context.Context, run *tfv1.Run, runbook *tfv1.
 		}
 	}
 
-	name, err := r.Executor.Start(ctx, run, runbook, params.Env(resolved))
-	if err != nil {
-		return ctrl.Result{}, err
+	if msg := checkSecretParams(runbook, run); msg != "" {
+		return ctrl.Result{}, r.finish(ctx, run, runbook, tfv1.ReasonInvalidParams, msg)
 	}
-	run.Status.JobName = name
+	if p := run.Spec.Parent; p != nil && p.Depth > MaxDepth {
+		return ctrl.Result{}, r.finish(ctx, run, runbook, tfv1.ReasonTooDeep,
+			fmt.Sprintf("runbooks call each other more than %d levels deep", MaxDepth))
+	}
+	run.Status.Steps = initialSteps(runbook)
 	run.Status.Phase = tfv1.RunPending
-	run.Status.Message = "waiting for the pod to start"
-	if err := r.Status().Update(ctx, run); err != nil {
-		return ctrl.Result{}, err
-	}
-	r.event(run, corev1.EventTypeNormal, "Started", "Start", "started job %s", name)
-	logf.FromContext(ctx).Info("run started", "runbook", runbook.Name, "job", name)
-	return ctrl.Result{RequeueAfter: r.PollInterval}, r.recordLastRun(ctx, runbook, run)
+	run.Status.Message = "starting"
+	return r.advance(ctx, run, runbook)
 }
 
 // decided records the approval decision, once: a decided run leaves the
@@ -253,27 +229,6 @@ func (r *RunReconciler) adopt(ctx context.Context, run *tfv1.Run, runbook *tfv1.
 		return err
 	}
 	return r.Patch(ctx, run, patch)
-}
-
-// apply copies an observation into the status and reports whether it changed.
-func apply(status *tfv1.RunStatus, obs executor.Observation) bool {
-	before := status.DeepCopy()
-	status.Phase = obs.Phase
-	status.Reason = obs.Reason
-	status.Message = obs.Message
-	if obs.PodName != "" {
-		status.PodName = obs.PodName
-	}
-	if obs.ExitCode != nil {
-		status.ExitCode = obs.ExitCode
-	}
-	if obs.StartTime != nil {
-		status.StartTime = obs.StartTime
-	}
-	if obs.CompletionTime != nil {
-		status.CompletionTime = obs.CompletionTime
-	}
-	return !equalStatus(before, status)
 }
 
 func equalStatus(a, b *tfv1.RunStatus) bool {
@@ -384,6 +339,17 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&tfv1.Run{}).
 		Owns(&batchv1.Job{}).
+		// a run that a step started wakes its parent when it changes
+		Watches(&tfv1.Run{}, handler.EnqueueRequestsFromMapFunc(parentOf)).
 		Named("run").
 		Complete(r)
+}
+
+// parentOf maps a run to the run whose step started it.
+func parentOf(_ context.Context, obj client.Object) []reconcile.Request {
+	run, ok := obj.(*tfv1.Run)
+	if !ok || run.Spec.Parent == nil {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Spec.Parent.Run}}}
 }

@@ -17,28 +17,54 @@ const (
 	LabelManagedBy = "app.kubernetes.io/managed-by"
 	LabelRun       = "taskfleets.com/run"
 	LabelRunbook   = "taskfleets.com/runbook"
+	LabelStep      = "taskfleets.com/step"
 	ManagedBy      = "taskfleets"
 )
 
-// Observation is the state of a run as the executor sees it.
+// Step is one container run, resolved by the controller: the runbook's
+// script or command, or one of its steps.
+type Step struct {
+	// Name of the step; "main" for runbooks without steps.
+	Name string
+	// JobName runs the step.
+	JobName            string
+	Runbook            string
+	Image              string
+	Command            []string
+	ServiceAccountName string
+	TimeoutSeconds     int64
+	Retries            int32
+	Env                []corev1.EnvVar
+	// Mask names the variables whose values are hidden in the logs.
+	Mask []string
+}
+
+// Observation is the state of a step as the executor sees it.
 type Observation struct {
 	Phase          tfv1.RunPhase
 	Reason         string
 	Message        string
 	PodName        string
 	ExitCode       *int32
+	Attempts       int32
 	StartTime      *metav1.Time
 	CompletionTime *metav1.Time
+	// Outputs the step wrote to $TF_OUTPUTS, once it ended.
+	Outputs map[string]string
+	// OutputsNote explains outputs that were left out.
+	OutputsNote string
 }
 
-// Executor starts runs and observes them.
+// Executor starts steps and observes them.
 type Executor interface {
-	// Start begins the run and returns the name of what runs it. Calling it
-	// again for the same run must not start a second execution.
-	Start(ctx context.Context, run *tfv1.Run, runbook *tfv1.Runbook, env []corev1.EnvVar) (string, error)
+	// Start begins the step. Calling it again for the same step must not
+	// start a second execution.
+	Start(ctx context.Context, run *tfv1.Run, step Step) error
 
-	// Observe reports the current state of a started run.
-	Observe(ctx context.Context, run *tfv1.Run) (Observation, error)
-	// Cancel stops the run. Stopping a run that already ended is not an error.
-	Cancel(ctx context.Context, run *tfv1.Run) error
+	// Observe reports the current state of a started step.
+	Observe(ctx context.Context, run *tfv1.Run, jobName string) (Observation, error)
+
+	// Cancel stops the step. Stopping a step that already ended is not an
+	// error.
+	Cancel(ctx context.Context, run *tfv1.Run, jobName string) error
 }

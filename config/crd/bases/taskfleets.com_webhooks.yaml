@@ -1,0 +1,145 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: webhooks.taskfleets.com
+spec:
+  group: taskfleets.com
+  names:
+    kind: Webhook
+    listKind: WebhookList
+    plural: webhooks
+    shortNames:
+    - hook
+    singular: webhook
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.runbookRef
+      name: Runbook
+      type: string
+    - jsonPath: .spec.suspend
+      name: Suspended
+      type: boolean
+    - jsonPath: .status.lastRunName
+      name: Last run
+      type: string
+    - jsonPath: .status.lastCallTime
+      name: Called
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Webhook starts runs of a runbook when something calls its URL, such as
+          Alertmanager or a CI job.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: WebhookSpec defines which runbook a webhook runs and with
+              what.
+            properties:
+              concurrencyPolicy:
+                default: Forbid
+                description: |-
+                  ConcurrencyPolicy Forbid, the default, skips a call while a run it
+                  started with the same params is still going, so repeated alerts do
+                  not pile up runs.
+                enum:
+                - Allow
+                - Forbid
+                type: string
+              forEach:
+                description: |-
+                  ForEach is a JSONPath to a list in the body, such as {.alerts[*]} for
+                  Alertmanager. Each item starts a run, up to ten per call, and From
+                  paths read from the item.
+                maxLength: 256
+                type: string
+              params:
+                description: |-
+                  Params of the runs. They are checked like any other run's, so a
+                  caller can only send values the runbook accepts. Secret params cannot
+                  come from a webhook.
+                items:
+                  description: |-
+                    WebhookParam sets one param of the runs a webhook starts: to a fixed
+                    value, or to a value read from the request body with a JSONPath.
+                  properties:
+                    from:
+                      description: |-
+                        From is a JSONPath into the body, or into each item with ForEach,
+                        such as {.labels.namespace}.
+                      maxLength: 256
+                      type: string
+                    name:
+                      pattern: ^[a-z][a-z0-9-]{0,62}$
+                      type: string
+                    value:
+                      description: Value is a fixed value.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set either value or from
+                    rule: has(self.value) != has(self.from)
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              runbookRef:
+                description: RunbookRef is the runbook to run, in the same namespace.
+                maxLength: 63
+                minLength: 1
+                type: string
+              suspend:
+                description: Suspend refuses calls without deleting the webhook.
+                type: boolean
+              tokenHash:
+                description: |-
+                  TokenHash is the SHA-256 of the token callers send, as
+                  sha256:<hex>. The UI makes tokens, and `taskfleets hash-token` hashes
+                  one, so only the hash is stored, in the cluster or in Git.
+                pattern: ^sha256:[0-9a-f]{64}$
+                type: string
+            required:
+            - runbookRef
+            type: object
+          status:
+            description: WebhookStatus is what the webhook did last.
+            properties:
+              lastCallTime:
+                format: date-time
+                type: string
+              lastRunName:
+                type: string
+              message:
+                description: Message explains the last call that started nothing.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

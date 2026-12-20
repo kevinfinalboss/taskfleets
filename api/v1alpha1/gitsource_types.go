@@ -96,11 +96,13 @@ type GitSourceStatus struct {
 	// +optional
 	LastSyncTime *metav1.Time `json:"lastSyncTime,omitempty"`
 
-	// Runbooks and Schedules applied by the last sync.
+	// Runbooks, Schedules and Webhooks applied by the last sync.
 	// +optional
 	Runbooks int32 `json:"runbooks,omitempty"`
 	// +optional
 	Schedules int32 `json:"schedules,omitempty"`
+	// +optional
+	Webhooks int32 `json:"webhooks,omitempty"`
 
 	// Problems with files or objects that were skipped; the rest applied.
 	// +optional
@@ -131,8 +133,8 @@ type GitSourceStatus struct {
 // +kubebuilder:printcolumn:name="Runbooks",type=integer,JSONPath=`.status.runbooks`
 // +kubebuilder:printcolumn:name="Synced",type=date,JSONPath=`.status.lastSyncTime`
 
-// GitSource keeps the Runbooks and Schedules of its namespace in step with a
-// directory of a Git repository. It only ever applies Runbooks and Schedules,
+// GitSource keeps the Runbooks, Schedules and Webhooks of its namespace in
+// step with a directory of a Git repository. It only ever applies those kinds,
 // and only in its own namespace.
 type GitSource struct {
 	metav1.TypeMeta `json:",inline"`

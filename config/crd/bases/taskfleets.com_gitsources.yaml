@@ -36,8 +36,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          GitSource keeps the Runbooks and Schedules of its namespace in step with a
-          directory of a Git repository. It only ever applies Runbooks and Schedules,
+          GitSource keeps the Runbooks, Schedules and Webhooks of its namespace in
+          step with a directory of a Git repository. It only ever applies those kinds,
           and only in its own namespace.
         properties:
           apiVersion:
@@ -149,7 +149,8 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
               runbooks:
-                description: Runbooks and Schedules applied by the last sync.
+                description: Runbooks, Schedules and Webhooks applied by the last
+                  sync.
                 format: int32
                 type: integer
               schedules:
@@ -158,6 +159,9 @@ spec:
               syncRequested:
                 description: SyncRequested is the last sync-requested annotation handled.
                 type: string
+              webhooks:
+                format: int32
+                type: integer
             type: object
         required:
         - spec

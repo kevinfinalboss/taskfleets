@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
@@ -40,29 +39,29 @@ const demoStartDelay = time.Second
 
 // Start records the run. Duration and outcome come from the run's name, so
 // they stay the same if the controller restarts mid-run.
-func (d *DemoExecutor) Start(_ context.Context, run *tfv1.Run, runbook *tfv1.Runbook, env []corev1.EnvVar) (string, error) {
+func (d *DemoExecutor) Start(_ context.Context, run *tfv1.Run, step Step) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	key := run.Namespace + "/" + run.Name
+	key := run.Namespace + "/" + step.JobName
 	if _, ok := d.runs[key]; !ok {
 		h := fnv.New32a()
-		_, _ = h.Write([]byte(run.Name))
+		_, _ = h.Write([]byte(step.JobName))
 		seed := h.Sum32()
 		d.runs[key] = &demoRun{
 			started:  d.Now(),
 			duration: time.Duration(3+seed%6) * time.Second,
 			fails:    seed%5 == 0,
-			lines:    demoLines(runbook, env),
+			lines:    demoLines(step),
 		}
 	}
-	return "demo-" + JobName(run.Name), nil
+	return nil
 }
 
 // Observe moves the simulated run forward with the clock.
-func (d *DemoExecutor) Observe(_ context.Context, run *tfv1.Run) (Observation, error) {
+func (d *DemoExecutor) Observe(_ context.Context, run *tfv1.Run, jobName string) (Observation, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	r, ok := d.runs[run.Namespace+"/"+run.Name]
+	r, ok := d.runs[run.Namespace+"/"+jobName]
 	if !ok {
 		return Observation{
 			Phase:   tfv1.RunFailed,
@@ -71,7 +70,7 @@ func (d *DemoExecutor) Observe(_ context.Context, run *tfv1.Run) (Observation, e
 		}, nil
 	}
 	elapsed := d.Now().Sub(r.started)
-	pod := "demo-" + JobName(run.Name)
+	pod := "demo-" + jobName
 	switch {
 	case elapsed < demoStartDelay:
 		return Observation{Phase: tfv1.RunPending, Message: "waiting for the pod to start"}, nil
@@ -93,7 +92,9 @@ func (d *DemoExecutor) Observe(_ context.Context, run *tfv1.Run) (Observation, e
 		obs.Reason = tfv1.ReasonExitCode
 		obs.ExitCode = new(int32(1))
 		obs.Message = "exited with code 1"
+		obs.Attempts = 1
 	} else {
+		obs.Attempts = 1
 		obs.Phase = tfv1.RunSucceeded
 		obs.ExitCode = new(int32(0))
 		obs.Message = "finished successfully"
@@ -102,10 +103,10 @@ func (d *DemoExecutor) Observe(_ context.Context, run *tfv1.Run) (Observation, e
 }
 
 // Logs returns the log lines the run has written so far.
-func (d *DemoExecutor) Logs(run *tfv1.Run) []string {
+func (d *DemoExecutor) Logs(run *tfv1.Run, jobName string) []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	r, ok := d.runs[run.Namespace+"/"+run.Name]
+	r, ok := d.runs[run.Namespace+"/"+jobName]
 	if !ok {
 		return nil
 	}
@@ -126,16 +127,16 @@ func (d *DemoExecutor) Logs(run *tfv1.Run) []string {
 	return out
 }
 
-// Forget drops runs older than the given age, so a long-running demo does not
-// keep them in memory forever.
-// Cancel drops the simulated run.
-func (d *DemoExecutor) Cancel(_ context.Context, run *tfv1.Run) error {
+// Cancel drops the simulated step.
+func (d *DemoExecutor) Cancel(_ context.Context, run *tfv1.Run, jobName string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	delete(d.runs, run.Namespace+"/"+run.Name)
+	delete(d.runs, run.Namespace+"/"+jobName)
 	return nil
 }
 
+// Forget drops runs older than the given age, so a long-running demo does not
+// keep them in memory forever.
 func (d *DemoExecutor) Forget(olderThan time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -146,9 +147,13 @@ func (d *DemoExecutor) Forget(olderThan time.Duration) {
 	}
 }
 
-func demoLines(runbook *tfv1.Runbook, env []corev1.EnvVar) []string {
-	lines := []string{fmt.Sprintf("starting runbook %s (demo mode, nothing is executed)", runbook.Name)}
-	for _, e := range env {
+func demoLines(step Step) []string {
+	lines := []string{fmt.Sprintf("starting runbook %s, step %s (demo mode, nothing is executed)", step.Runbook, step.Name)}
+	for _, e := range step.Env {
+		if e.ValueFrom != nil {
+			lines = append(lines, fmt.Sprintf("param %s=%s", e.Name, "****"))
+			continue
+		}
 		lines = append(lines, fmt.Sprintf("param %s=%s", e.Name, e.Value))
 	}
 	return append(lines,

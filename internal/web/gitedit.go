@@ -189,7 +189,7 @@ func runbookYAML(rb *tfv1.Runbook) ([]byte, error) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        rb.Name,
 			Labels:      rb.Labels,
-			Annotations: maps(rb.Annotations, "kubectl.kubernetes.io/last-applied-configuration"),
+			Annotations: without(rb.Annotations, "kubectl.kubernetes.io/last-applied-configuration"),
 		},
 		Spec: rb.Spec,
 	}
@@ -204,7 +204,7 @@ func runbookYAML(rb *tfv1.Runbook) ([]byte, error) {
 	return yaml.Marshal(m)
 }
 
-func maps(m map[string]string, drop ...string) map[string]string {
+func without(m map[string]string, drop ...string) map[string]string {
 	if len(m) == 0 {
 		return nil
 	}

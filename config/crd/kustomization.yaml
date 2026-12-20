@@ -6,6 +6,7 @@ resources:
 - bases/taskfleets.com_runs.yaml
 - bases/taskfleets.com_schedules.yaml
 - bases/taskfleets.com_gitsources.yaml
+- bases/taskfleets.com_webhooks.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

@@ -28,7 +28,7 @@ type fakeLogs struct {
 	err   error
 }
 
-func (f *fakeLogs) Stream(_ context.Context, _ client.ObjectKey, emit func(string)) error {
+func (f *fakeLogs) Stream(_ context.Context, _ client.ObjectKey, _ string, emit func(string)) error {
 	for _, l := range f.lines {
 		emit(l)
 	}
@@ -54,7 +54,7 @@ func newHarnessWithAccess(t *testing.T, demo bool, access *config.Config, objs .
 	_ = clientgoscheme.AddToScheme(s)
 	_ = tfv1.AddToScheme(s)
 	// the fake client applies even on a dry run; the API server does not
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&tfv1.Webhook{}).WithInterceptorFuncs(interceptor.Funcs{
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if o := (&client.ApplyOptions{}).ApplyOptions(opts); len(o.DryRun) > 0 {
 				return nil
@@ -71,7 +71,8 @@ func newHarnessWithAccess(t *testing.T, demo bool, access *config.Config, objs .
 		"assets/app-1.js": {Data: []byte("console.log(1)")},
 		"favicon.svg":     {Data: []byte("<svg/>")},
 	}
-	server := &Server{Client: c, Auth: auth, Access: access, Logs: &fakeLogs{lines: []string{"hello", "world"}}, UI: ui}
+	server := &Server{Client: c, Auth: auth, Access: access, Logs: &fakeLogs{lines: []string{"hello", "world"}}, UI: ui,
+		Reader: c, TokenNamespace: "taskfleets"}
 	h := &harness{t: t, c: c, server: server, srv: httptest.NewServer(server.Handler())}
 	t.Cleanup(h.srv.Close)
 	return h

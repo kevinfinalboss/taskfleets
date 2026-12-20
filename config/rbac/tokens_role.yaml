@@ -1,0 +1,21 @@
+# Personal API tokens: their hashes live in one Secret in the namespace
+# taskfleets runs in. The controller can read and change only that Secret;
+# creating it the first time is covered by the cluster role's secrets create.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: taskfleets
+    app.kubernetes.io/managed-by: kustomize
+  name: tokens-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - taskfleets-tokens
+  verbs:
+  - get
+  - update
+  - patch

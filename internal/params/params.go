@@ -28,6 +28,13 @@ func Resolve(declared []tfv1.Param, values map[string]string) (map[string]string
 	for _, p := range declared {
 		known[p.Name] = true
 		value, set := values[p.Name]
+		if p.Type == tfv1.ParamSecret {
+			// secret values never travel in the Run: see SecretParams
+			if set {
+				problems = append(problems, fmt.Sprintf("%s is a secret param; its value cannot be given in plain text", p.Name))
+			}
+			continue
+		}
 		if !set || value == "" {
 			value = p.Default
 		}

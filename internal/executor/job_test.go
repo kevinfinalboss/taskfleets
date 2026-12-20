@@ -34,20 +34,21 @@ func sampleRun() *tfv1.Run {
 	}
 }
 
-func sampleRunbook() *tfv1.Runbook {
-	return &tfv1.Runbook{
-		ObjectMeta: metav1.ObjectMeta{Name: "restart", Namespace: "ops"},
-		Spec: tfv1.RunbookSpec{
-			Script:             new("kubectl rollout restart deploy/$TF_PARAM_SERVICE"),
-			ServiceAccountName: "restarter",
-			TimeoutSeconds:     120,
-		},
+func sampleStep() Step {
+	return Step{
+		Name:               "main",
+		JobName:            "restart-abc12",
+		Runbook:            "restart",
+		Command:            []string{"sh", "-ec", "kubectl rollout restart deploy/$TF_PARAM_SERVICE"},
+		ServiceAccountName: "restarter",
+		TimeoutSeconds:     120,
 	}
 }
 
 func TestBuildJobRunsScriptInRunnerImage(t *testing.T) {
-	env := []corev1.EnvVar{{Name: "TF_PARAM_SERVICE", Value: "jellyfin"}}
-	job := BuildJob(sampleRun(), sampleRunbook(), env, "runner:1")
+	step := sampleStep()
+	step.Env = []corev1.EnvVar{{Name: "TF_PARAM_SERVICE", Value: "jellyfin"}}
+	job := BuildJob(sampleRun(), step, "runner:1", "")
 
 	c := job.Spec.Template.Spec.Containers[0]
 	if c.Image != "runner:1" {
@@ -60,7 +61,7 @@ func TestBuildJobRunsScriptInRunnerImage(t *testing.T) {
 	for _, e := range c.Env {
 		names[e.Name] = e.Value
 	}
-	if names["TF_RUN"] != "restart-abc12" || names["TF_RUNBOOK"] != "restart" || names["TF_PARAM_SERVICE"] != "jellyfin" {
+	if names["TF_RUN"] != "restart-abc12" || names["TF_RUNBOOK"] != "restart" || names["TF_STEP"] != "main" || names["TF_PARAM_SERVICE"] != "jellyfin" {
 		t.Errorf("env = %v", c.Env)
 	}
 	if *job.Spec.BackoffLimit != 0 || *job.Spec.ActiveDeadlineSeconds != 120 {
@@ -82,22 +83,46 @@ func TestBuildJobRunsScriptInRunnerImage(t *testing.T) {
 }
 
 func TestBuildJobWithoutServiceAccountHasNoToken(t *testing.T) {
-	rb := sampleRunbook()
-	rb.Spec.ServiceAccountName = ""
-	job := BuildJob(sampleRun(), rb, nil, "runner:1")
+	step := sampleStep()
+	step.ServiceAccountName = ""
+	job := BuildJob(sampleRun(), step, "runner:1", "")
 	if *job.Spec.Template.Spec.AutomountServiceAccountToken {
 		t.Error("a runbook without its own account must not get an API token")
 	}
 }
 
 func TestBuildJobWithOwnImageAndCommand(t *testing.T) {
-	rb := sampleRunbook()
-	rb.Spec.Script = nil
-	rb.Spec.Image = "migrate:2"
-	rb.Spec.Command = []string{"/migrate", "--up"}
-	c := BuildJob(sampleRun(), rb, nil, "runner:1").Spec.Template.Spec.Containers[0]
+	step := sampleStep()
+	step.Image = "migrate:2"
+	step.Command = []string{"/migrate", "--up"}
+	c := BuildJob(sampleRun(), step, "runner:1", "").Spec.Template.Spec.Containers[0]
 	if c.Image != "migrate:2" || strings.Join(c.Command, " ") != "/migrate --up" {
 		t.Errorf("got image %q command %v", c.Image, c.Command)
+	}
+}
+
+func TestBuildJobWithToolsWrapsTheCommand(t *testing.T) {
+	step := sampleStep()
+	step.Retries = 2
+	step.Mask = []string{"PGPASSWORD", "TF_PARAM_TOKEN"}
+	job := BuildJob(sampleRun(), step, "runner:1", "taskfleets:1")
+	pod := job.Spec.Template.Spec
+	if len(pod.InitContainers) != 1 || pod.InitContainers[0].Image != "taskfleets:1" {
+		t.Fatalf("init containers = %+v", pod.InitContainers)
+	}
+	c := pod.Containers[0]
+	if strings.Join(c.Command[:3], " ") != "/tf/bin/taskfleets exec --" || c.Command[3] != "sh" {
+		t.Errorf("command = %v", c.Command)
+	}
+	env := map[string]string{}
+	for _, e := range c.Env {
+		env[e.Name] = e.Value
+	}
+	if env["TF_MASK"] != "PGPASSWORD,TF_PARAM_TOKEN" || env["TF_OUTPUTS"] != "/tf/outputs" {
+		t.Errorf("env = %v", env)
+	}
+	if *job.Spec.BackoffLimit != 2 || job.Labels[LabelStep] != "main" {
+		t.Errorf("retries and step label: %v %v", *job.Spec.BackoffLimit, job.Labels)
 	}
 }
 
@@ -115,7 +140,6 @@ func TestJobNameFitsLabels(t *testing.T) {
 func TestObserveReadsJobAndPod(t *testing.T) {
 	s := testScheme(t)
 	run := sampleRun()
-	run.Status.JobName = "restart-abc12"
 
 	cases := []struct {
 		name       string
@@ -164,7 +188,7 @@ func TestObserveReadsJobAndPod(t *testing.T) {
 				Status: tc.pod,
 			}
 			c := fake.NewClientBuilder().WithScheme(s).WithObjects(job, pod).Build()
-			obs, err := (&JobExecutor{Client: c, Scheme: s}).Observe(context.Background(), run)
+			obs, err := (&JobExecutor{Client: c, Scheme: s}).Observe(context.Background(), run, "restart-abc12")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,9 +205,8 @@ func TestObserveReadsJobAndPod(t *testing.T) {
 func TestObserveMissingJobFailsTheRun(t *testing.T) {
 	s := testScheme(t)
 	run := sampleRun()
-	run.Status.JobName = "gone"
 	c := fake.NewClientBuilder().WithScheme(s).Build()
-	obs, err := (&JobExecutor{Client: c, Scheme: s}).Observe(context.Background(), run)
+	obs, err := (&JobExecutor{Client: c, Scheme: s}).Observe(context.Background(), run, "gone")
 	if err != nil || obs.Phase != tfv1.RunFailed {
 		t.Fatalf("got %+v, %v", obs, err)
 	}
@@ -194,7 +217,7 @@ func TestStartIsIdempotent(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(s).Build()
 	e := &JobExecutor{Client: c, Scheme: s, RunnerImage: "runner:1"}
 	for range 2 {
-		if _, err := e.Start(context.Background(), sampleRun(), sampleRunbook(), nil); err != nil {
+		if err := e.Start(context.Background(), sampleRun(), sampleStep()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -217,5 +240,32 @@ func terminated(code int32) corev1.PodStatus {
 			Name:  ContainerName,
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code}},
 		}},
+	}
+}
+
+func TestObserveReadsOutputsAndAttempts(t *testing.T) {
+	s := testScheme(t)
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: "ops"},
+		Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
+	}
+	pod := func(name string, msg string, age int) *corev1.Pod {
+		st := terminated(0)
+		st.ContainerStatuses[0].State.Terminated.Message = msg
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: "ops", Labels: map[string]string{batchv1.JobNameLabel: "j"},
+				CreationTimestamp: metav1.Unix(int64(1_700_000_000+age), 0),
+			},
+			Status: st,
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(job, pod("j-1", "", 0), pod("j-2", `{"outputs":{"version":"1.2"}}`, 10)).Build()
+	obs, err := (&JobExecutor{Client: c, Scheme: s}).Observe(context.Background(), sampleRun(), "j")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.Attempts != 2 || obs.PodName != "j-2" || obs.Outputs["version"] != "1.2" {
+		t.Errorf("obs = %+v", obs)
 	}
 }

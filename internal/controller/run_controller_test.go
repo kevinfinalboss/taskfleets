@@ -95,9 +95,9 @@ func succeedingName(t *testing.T, prefix string) string {
 		name := fmt.Sprintf("%s-%d", prefix, i)
 		d.Now = func() time.Time { return start }
 		run := newRun(name, nil, start)
-		_, _ = d.Start(context.Background(), run, runbook(), nil)
+		_ = d.Start(context.Background(), run, executor.Step{Name: "main", JobName: executor.JobName(name)})
 		d.Now = func() time.Time { return start.Add(time.Minute) }
-		if obs, _ := d.Observe(context.Background(), run); obs.Phase == tfv1.RunSucceeded {
+		if obs, _ := d.Observe(context.Background(), run, executor.JobName(name)); obs.Phase == tfv1.RunSucceeded {
 			return name
 		}
 	}

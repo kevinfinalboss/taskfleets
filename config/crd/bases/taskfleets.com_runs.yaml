@@ -105,6 +105,27 @@ spec:
                 description: Params are the values of the runbook's parameters.
                 maxProperties: 64
                 type: object
+              parent:
+                description: Parent is set on runs a step of another run started.
+                properties:
+                  depth:
+                    description: |-
+                      Depth counts the runs above this one, to stop runbooks that call each
+                      other forever.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  run:
+                    minLength: 1
+                    type: string
+                  step:
+                    minLength: 1
+                    type: string
+                required:
+                - depth
+                - run
+                - step
+                type: object
               requestedBy:
                 description: RequestedBy records who started the run.
                 maxLength: 253
@@ -113,6 +134,28 @@ spec:
                 description: RunbookRef is the name of the runbook to run, in the
                   same namespace.
                 minLength: 1
+                type: string
+              secretParams:
+                description: SecretParams holds the values of the runbook's secret
+                  params.
+                properties:
+                  names:
+                    description: Names of the params the Secret has a value for.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  secretName:
+                    minLength: 1
+                    type: string
+                required:
+                - names
+                - secretName
+                type: object
+              trigger:
+                description: Trigger says what started the run, when it was not a
+                  person.
+                maxLength: 253
                 type: string
             required:
             - runbookRef
@@ -123,6 +166,12 @@ spec:
                 && (!has(self.params) || self.params == oldSelf.params) && has(self.requestedBy)
                 == has(oldSelf.requestedBy) && (!has(self.requestedBy) || self.requestedBy
                 == oldSelf.requestedBy)
+            - message: a run cannot change; start a new one
+              rule: has(self.secretParams) == has(oldSelf.secretParams) && (!has(self.secretParams)
+                || self.secretParams == oldSelf.secretParams) && has(self.parent)
+                == has(oldSelf.parent) && (!has(self.parent) || self.parent == oldSelf.parent)
+                && has(self.trigger) == has(oldSelf.trigger) && (!has(self.trigger)
+                || self.trigger == oldSelf.trigger)
             - message: the approval decision is final
               rule: '!has(oldSelf.approval) || (has(self.approval) && self.approval
                 == oldSelf.approval)'
@@ -165,6 +214,62 @@ spec:
                 description: StartTime is when the pod started running.
                 format: date-time
                 type: string
+              steps:
+                description: Steps is how each step went, in order.
+                items:
+                  description: StepStatus is how one step went.
+                  properties:
+                    attempts:
+                      description: Attempts made, retries included.
+                      format: int32
+                      type: integer
+                    completionTime:
+                      format: date-time
+                      type: string
+                    exitCode:
+                      format: int32
+                      type: integer
+                    jobName:
+                      description: JobName runs a script or command step.
+                      type: string
+                    message:
+                      type: string
+                    name:
+                      type: string
+                    outputs:
+                      additionalProperties:
+                        type: string
+                      description: Outputs the step wrote to $TF_OUTPUTS.
+                      type: object
+                    phase:
+                      description: StepPhase is where a step is.
+                      enum:
+                      - Pending
+                      - Running
+                      - Succeeded
+                      - Failed
+                      - Skipped
+                      type: string
+                    podName:
+                      description: PodName is the pod of the last attempt, where the
+                        logs are.
+                      type: string
+                    reason:
+                      type: string
+                    runName:
+                      description: RunName is the run a step that runs another runbook
+                        started.
+                      type: string
+                    startTime:
+                      format: date-time
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
             type: object
         required:
         - spec

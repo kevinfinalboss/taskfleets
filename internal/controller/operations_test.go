@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
+	"github.com/kevinfinalboss/taskfleets/internal/executor"
 )
 
 type recordingNotifier struct {
@@ -126,7 +127,7 @@ func TestCancelARunningRun(t *testing.T) {
 	if run.Status.Phase != tfv1.RunFailed || run.Status.Reason != tfv1.ReasonCancelled {
 		t.Fatalf("status = %+v", run.Status)
 	}
-	if lines := e.demo.Logs(run); len(lines) != 0 {
+	if lines := e.demo.Logs(run, executor.JobName(name)); len(lines) != 0 {
 		t.Errorf("the simulated run should be gone, has %d lines", len(lines))
 	}
 }
