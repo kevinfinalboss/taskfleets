@@ -12,7 +12,7 @@ metadata:
   name: my-runbook
 spec:
   description: What it does, in one line
-  folder: ""
+  # folder: database/backups   # where it shows in the catalog
   tags: []
   params:
     - name: target
