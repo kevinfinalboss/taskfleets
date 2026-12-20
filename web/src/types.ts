@@ -2,7 +2,7 @@
 
 export type Phase = 'Pending' | 'AwaitingApproval' | 'Running' | 'Succeeded' | 'Failed';
 
-export type Role = 'viewer' | 'operator' | 'admin';
+export type Role = 'none' | 'viewer' | 'operator' | 'admin';
 
 export type ParamType = 'string' | 'number' | 'boolean' | 'choice';
 

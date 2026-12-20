@@ -19,6 +19,9 @@ import (
 type Role string
 
 const (
+	// RoleNone sees nothing; grants can still give access to some
+	// projects or folders.
+	RoleNone Role = "none"
 	// RoleViewer sees runbooks, runs and logs.
 	RoleViewer Role = "viewer"
 	// RoleOperator also starts runs and cancels their own.
@@ -35,7 +38,10 @@ type User struct {
 	Name string `json:"name"`
 	// PasswordHash is a bcrypt hash, as printed by `taskfleets hash-password`.
 	PasswordHash string `json:"passwordHash"`
-	Role         Role   `json:"role"`
+	// Role applies wherever no grant is more specific.
+	Role Role `json:"role"`
+	// Groups the user belongs to, for grants.
+	Groups []string `json:"groups,omitempty"`
 }
 
 // ChannelType is the format messages are sent in.
@@ -57,6 +63,7 @@ type Channel struct {
 // Config is the whole file.
 type Config struct {
 	Users    []User             `json:"users"`
+	Grants   []Grant            `json:"grants,omitempty"`
 	Channels map[string]Channel `json:"channels"`
 	// ExternalURL is where people reach the UI, used for links in
 	// notifications, such as https://taskfleets.example.com.
@@ -103,10 +110,16 @@ func (c *Config) Validate() error {
 		if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
 			errs = append(errs, fmt.Errorf("%s: passwordHash is not a bcrypt hash; make one with `taskfleets hash-password`", at))
 		}
-		if !slices.Contains([]Role{RoleViewer, RoleOperator, RoleAdmin}, u.Role) {
-			errs = append(errs, fmt.Errorf("%s: role %q must be viewer, operator or admin", at, u.Role))
+		if !u.Role.Valid() {
+			errs = append(errs, fmt.Errorf("%s: role %q must be none, viewer, operator or admin", at, u.Role))
+		}
+		for _, g := range u.Groups {
+			if !groupName.MatchString(g) {
+				errs = append(errs, fmt.Errorf("%s: group %q must be letters, digits, '.', '_' or '-'", at, g))
+			}
 		}
 	}
+	errs = append(errs, c.validateGrants()...)
 	for name, ch := range c.Channels {
 		at := fmt.Sprintf("channels.%s", name)
 		if !slices.Contains([]ChannelType{ChannelDiscord, ChannelSlack, ChannelWebhook}, ch.Type) {

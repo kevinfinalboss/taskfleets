@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
+	"github.com/kevinfinalboss/taskfleets/internal/config"
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
 )
 
@@ -42,6 +43,11 @@ type harness struct {
 
 func newHarness(t *testing.T, demo bool, objs ...client.Object) *harness {
 	t.Helper()
+	return newHarnessWithAccess(t, demo, nil, objs...)
+}
+
+func newHarnessWithAccess(t *testing.T, demo bool, access *config.Config, objs ...client.Object) *harness {
+	t.Helper()
 	s := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(s)
 	_ = tfv1.AddToScheme(s)
@@ -55,7 +61,7 @@ func newHarness(t *testing.T, demo bool, objs ...client.Object) *harness {
 		"assets/app-1.js": {Data: []byte("console.log(1)")},
 		"favicon.svg":     {Data: []byte("<svg/>")},
 	}
-	server := &Server{Client: c, Auth: auth, Logs: &fakeLogs{lines: []string{"hello", "world"}}, UI: ui}
+	server := &Server{Client: c, Auth: auth, Access: access, Logs: &fakeLogs{lines: []string{"hello", "world"}}, UI: ui}
 	h := &harness{t: t, c: c, srv: httptest.NewServer(server.Handler())}
 	t.Cleanup(h.srv.Close)
 	return h
@@ -257,8 +263,15 @@ func TestListRunsFiltersByPhase(t *testing.T) {
 }
 
 func TestLogsStreamAsServerSentEvents(t *testing.T) {
-	h := newHarness(t, false, runbook())
+	run := &tfv1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "hello-1", Namespace: "ops"},
+		Spec:       tfv1.RunSpec{RunbookRef: "hello"},
+	}
+	h := newHarness(t, false, runbook(), run)
 	h.login()
+	if res, _ := h.do("GET", "/api/runs/ops/missing/logs", ""); res.StatusCode != 404 {
+		t.Errorf("logs of a missing run = %d, want 404", res.StatusCode)
+	}
 	res, body := h.do("GET", "/api/runs/ops/hello-1/logs", "")
 	if ct := res.Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("content type = %q", ct)

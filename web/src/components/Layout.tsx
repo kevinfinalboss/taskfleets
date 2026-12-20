@@ -90,7 +90,7 @@ export function Layout() {
           <div className="ml-auto flex items-center gap-1 md:mt-auto md:ml-0 md:border-t md:border-ink-100 md:pt-4 dark:md:border-ink-800">
             <span className="hidden truncate px-2 text-sm text-ink-500 md:block md:flex-1 dark:text-ink-400" title="Signed in as">
               {me.data.user}
-              <span className="block text-xs text-ink-400 dark:text-ink-500">{me.data.role}</span>
+              <span className="block text-xs text-ink-400 dark:text-ink-500">{me.data.role === 'none' ? 'per project' : me.data.role}</span>
             </span>
             <button
               type="button"

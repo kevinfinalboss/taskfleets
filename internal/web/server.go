@@ -35,6 +35,9 @@ var dist embed.FS
 type Server struct {
 	Client client.Client
 	Auth   *Auth
+	// Access holds the grants that give users roles per project and folder.
+	// Nil means each user's own role applies everywhere.
+	Access *config.Config
 	Logs   LogSource
 	Addr   string
 
@@ -219,7 +222,9 @@ func (s *Server) listRunbooks(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]RunbookSummary, 0, len(list.Items))
 	for i := range list.Items {
-		out = append(out, summarize(&list.Items[i]))
+		if s.roleFor(r, &list.Items[i]).CanSee() {
+			out = append(out, summarize(&list.Items[i]))
+		}
 	}
 	slices.SortFunc(out, func(a, b RunbookSummary) int {
 		return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)
@@ -232,7 +237,8 @@ func (s *Server) getRunbook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runs, err := s.runs(r.Context(), client.InNamespace(rb.Namespace),
+	role := s.roleFor(r, rb)
+	runs, err := s.runs(r, client.InNamespace(rb.Namespace),
 		client.MatchingLabels{executor.LabelRunbook: rb.Name})
 	if err != nil {
 		writeInternal(w, r, err)
@@ -252,7 +258,7 @@ func (s *Server) getRunbook(w http.ResponseWriter, r *http.Request) {
 		Approval:           rb.Spec.Approval,
 		Notify:             notifyRules,
 		Schedules:          schedules,
-		CanRun:             userOf(r).Role.CanRun(),
+		CanRun:             role.CanRun(),
 		RunbookSummary:     summarize(rb),
 		Params:             rb.Spec.Params,
 		Command:            rb.Spec.Command,
@@ -282,6 +288,10 @@ func (s *Server) runbook(w http.ResponseWriter, r *http.Request) (*tfv1.Runbook,
 		}
 		return nil, false
 	}
+	if !s.roleFor(r, &rb).CanSee() {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("runbook %s/%s does not exist", key.Namespace, key.Name))
+		return nil, false
+	}
 	return &rb, true
 }
 
@@ -295,12 +305,13 @@ type startResponse struct {
 }
 
 func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
-	if !userOf(r).Role.CanRun() {
-		writeError(w, http.StatusForbidden, "your role can see runbooks but not run them")
-		return
-	}
 	rb, ok := s.runbook(w, r)
 	if !ok {
+		return
+	}
+	if !s.roleFor(r, rb).CanRun() {
+		audit(r, "run", rb.Namespace+"/"+rb.Name, "denied")
+		writeError(w, http.StatusForbidden, "your role can see this runbook but not run it")
 		return
 	}
 	var req startRequest
@@ -393,14 +404,22 @@ func timePtr(t *metav1.Time) *time.Time {
 	return &v
 }
 
-func (s *Server) runs(ctx context.Context, opts ...client.ListOption) ([]RunSummary, error) {
+// runs lists the runs the user may see.
+func (s *Server) runs(r *http.Request, opts ...client.ListOption) ([]RunSummary, error) {
 	var list tfv1.RunList
-	if err := s.Client.List(ctx, &list, opts...); err != nil {
+	if err := s.Client.List(r.Context(), &list, opts...); err != nil {
+		return nil, err
+	}
+	f, err := s.folders(r.Context())
+	if err != nil {
 		return nil, err
 	}
 	out := make([]RunSummary, 0, len(list.Items))
 	for i := range list.Items {
-		out = append(out, summarizeRun(&list.Items[i]))
+		run := &list.Items[i]
+		if s.roleForRunbookRef(r, f, run.Namespace, run.Spec.RunbookRef).CanSee() {
+			out = append(out, summarizeRun(run))
+		}
 	}
 	// newest first
 	slices.SortFunc(out, func(a, b RunSummary) int { return b.CreatedAt.Compare(a.CreatedAt) })
@@ -415,7 +434,7 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	if rb := r.URL.Query().Get("runbook"); rb != "" {
 		opts = append(opts, client.MatchingLabels{executor.LabelRunbook: rb})
 	}
-	runs, err := s.runs(r.Context(), opts...)
+	runs, err := s.runs(r, opts...)
 	if err != nil {
 		writeInternal(w, r, err)
 		return
@@ -449,9 +468,8 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		p = map[string]string{}
 	}
-	rb, err := s.runbookOf(r, run)
-	if err != nil {
-		writeInternal(w, r, err)
+	rb, role, ok := s.runVisible(w, r, run)
+	if !ok {
 		return
 	}
 	user := userOf(r)
@@ -464,31 +482,31 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 		Approval:         run.Spec.Approval,
 		Cancel:           run.Spec.Cancel,
 		RequiresApproval: rb != nil && rb.Spec.Approval != nil && rb.Spec.Approval.Required,
-		CanApprove:       s.canApprove(user, run, rb) == nil,
-		CanCancel:        s.canCancel(user, run) == nil,
-		CanRerun:         user.Role.CanRun() && rb != nil,
+		CanApprove:       s.canApprove(user, role, run, rb) == nil,
+		CanCancel:        s.canCancel(user, role, run) == nil,
+		CanRerun:         role.CanRun() && rb != nil,
 	})
 }
 
 func (s *Server) rerun(w http.ResponseWriter, r *http.Request) {
-	if !userOf(r).Role.CanRun() {
-		writeError(w, http.StatusForbidden, "your role can see runs but not start them")
-		return
-	}
 	run, ok := s.run(w, r)
 	if !ok {
 		return
 	}
-	var rb tfv1.Runbook
-	if err := s.Client.Get(r.Context(), client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.RunbookRef}, &rb); err != nil {
-		if apierrors.IsNotFound(err) {
-			writeError(w, http.StatusNotFound, "the runbook of this run no longer exists")
-		} else {
-			writeInternal(w, r, err)
-		}
+	rb, role, ok := s.runVisible(w, r, run)
+	if !ok {
 		return
 	}
-	s.create(w, r, &rb, run.Spec.Params)
+	if rb == nil {
+		writeError(w, http.StatusNotFound, "the runbook of this run no longer exists")
+		return
+	}
+	if !role.CanRun() {
+		audit(r, "rerun", run.Namespace+"/"+run.Name, "denied")
+		writeError(w, http.StatusForbidden, "your role can see this run but not start it again")
+		return
+	}
+	s.create(w, r, rb, run.Spec.Params)
 }
 
 // streamLogs sends the run's log lines as server-sent events: "line" for each
@@ -499,7 +517,14 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "streaming is not supported")
 		return
 	}
-	key := client.ObjectKey{Namespace: r.PathValue("ns"), Name: r.PathValue("name")}
+	run, ok := s.run(w, r)
+	if !ok {
+		return
+	}
+	if _, _, ok := s.runVisible(w, r, run); !ok {
+		return
+	}
+	key := client.ObjectKey{Namespace: run.Namespace, Name: run.Name}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")

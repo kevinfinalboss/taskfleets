@@ -24,6 +24,7 @@ var testUsers = func() []config.User {
 		{Name: "bob", PasswordHash: hash("bob-password"), Role: config.RoleAdmin},
 		{Name: "vera", PasswordHash: hash("vera-password"), Role: config.RoleViewer},
 		{Name: "otto", PasswordHash: hash("otto-password"), Role: config.RoleOperator},
+		{Name: "nina", PasswordHash: hash("nina-password"), Role: config.RoleNone, Groups: []string{"dba"}},
 	}
 }()
 

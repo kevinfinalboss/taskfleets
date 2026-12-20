@@ -40,7 +40,7 @@ func (s *Server) runbookOf(r *http.Request, run *tfv1.Run) (*tfv1.Runbook, error
 }
 
 // canApprove says why the user may not decide on the run, or nil if they may.
-func (s *Server) canApprove(user config.User, run *tfv1.Run, rb *tfv1.Runbook) error {
+func (s *Server) canApprove(user config.User, role config.Role, run *tfv1.Run, rb *tfv1.Runbook) error {
 	switch {
 	case rb == nil || rb.Spec.Approval == nil || !rb.Spec.Approval.Required:
 		return errors.New("this run does not need approval")
@@ -50,22 +50,24 @@ func (s *Server) canApprove(user config.User, run *tfv1.Run, rb *tfv1.Runbook) e
 		return errors.New("this run is over")
 	case user.Name == run.Spec.RequestedBy && !s.Auth.Demo:
 		return errors.New("you cannot approve a run you asked for")
-	case user.Role != config.RoleAdmin && !slices.Contains(rb.Spec.Approval.Approvers, user.Name):
+	case !role.CanSee():
+		return errors.New("you cannot see this run")
+	case role != config.RoleAdmin && !slices.Contains(rb.Spec.Approval.Approvers, user.Name):
 		return errors.New("only admins and this runbook's approvers can decide")
 	}
 	return nil
 }
 
 // canCancel says why the user may not cancel the run, or nil if they may.
-func (s *Server) canCancel(user config.User, run *tfv1.Run) error {
+func (s *Server) canCancel(user config.User, role config.Role, run *tfv1.Run) error {
 	switch {
 	case run.Status.Phase.Finished():
 		return errors.New("this run is over")
 	case run.Spec.Cancel != nil:
 		return errors.New("this run is already being cancelled")
-	case user.Role == config.RoleAdmin:
+	case role == config.RoleAdmin:
 		return nil
-	case user.Role == config.RoleOperator && user.Name == run.Spec.RequestedBy:
+	case role == config.RoleOperator && user.Name == run.Spec.RequestedBy:
 		return nil
 	}
 	return errors.New("you can cancel only runs you started")
@@ -98,14 +100,13 @@ func (s *Server) decide(approved bool) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		rb, err := s.runbookOf(r, run)
-		if err != nil {
-			writeInternal(w, r, err)
+		rb, role, ok := s.runVisible(w, r, run)
+		if !ok {
 			return
 		}
 		target := run.Namespace + "/" + run.Name
 		user := userOf(r)
-		if err := s.canApprove(user, run, rb); err != nil {
+		if err := s.canApprove(user, role, run, rb); err != nil {
 			audit(r, action, target, "denied", "why", err.Error())
 			writeError(w, http.StatusForbidden, err.Error())
 			return
@@ -134,9 +135,13 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	_, role, ok := s.runVisible(w, r, run)
+	if !ok {
+		return
+	}
 	target := run.Namespace + "/" + run.Name
 	user := userOf(r)
-	if err := s.canCancel(user, run); err != nil {
+	if err := s.canCancel(user, role, run); err != nil {
 		audit(r, "cancel", target, "denied", "why", err.Error())
 		writeError(w, http.StatusForbidden, err.Error())
 		return
@@ -187,11 +192,19 @@ func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
 			}
 			runbooks[key] = rb
 		}
+		folder := ""
+		if rb != nil {
+			folder = rb.Spec.Folder
+		}
+		role := s.roleIn(r, run.Namespace, folder)
+		if !role.CanSee() {
+			continue
+		}
 		a := Approval{RunSummary: summarizeRun(run), Params: run.Spec.Params}
 		if a.Params == nil {
 			a.Params = map[string]string{}
 		}
-		if err := s.canApprove(user, run, rb); err != nil {
+		if err := s.canApprove(user, role, run, rb); err != nil {
 			a.Why = err.Error()
 		} else {
 			a.CanApprove = true
@@ -225,9 +238,16 @@ func (s *Server) schedules(r *http.Request, opts ...client.ListOption) ([]Schedu
 	if err := s.Client.List(r.Context(), &list, opts...); err != nil {
 		return nil, err
 	}
-	admin := userOf(r).Role == config.RoleAdmin
+	f, err := s.folders(r.Context(), opts...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]ScheduleSummary, 0, len(list.Items))
 	for _, sc := range list.Items {
+		role := s.roleForRunbookRef(r, f, sc.Namespace, sc.Spec.RunbookRef)
+		if !role.CanSee() {
+			continue
+		}
 		zone := sc.Spec.TimeZone
 		if zone == "" {
 			zone = "UTC"
@@ -249,7 +269,7 @@ func (s *Server) schedules(r *http.Request, opts ...client.ListOption) ([]Schedu
 			NextScheduleTime:  timePtr(sc.Status.NextScheduleTime),
 			LastRunName:       sc.Status.LastRunName,
 			Message:           sc.Status.Message,
-			CanManage:         admin,
+			CanManage:         role == config.RoleAdmin,
 		})
 	}
 	slices.SortFunc(out, func(a, b ScheduleSummary) int {
@@ -274,11 +294,6 @@ func (s *Server) suspend(suspend bool) http.HandlerFunc {
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		target := r.PathValue("ns") + "/" + r.PathValue("name")
-		if userOf(r).Role != config.RoleAdmin {
-			audit(r, action, target, "denied")
-			writeError(w, http.StatusForbidden, "only admins can pause or resume schedules")
-			return
-		}
 		var sc tfv1.Schedule
 		if err := s.Client.Get(r.Context(), client.ObjectKey{Namespace: r.PathValue("ns"), Name: r.PathValue("name")}, &sc); err != nil {
 			if apierrors.IsNotFound(err) {
@@ -286,6 +301,21 @@ func (s *Server) suspend(suspend bool) http.HandlerFunc {
 			} else {
 				writeInternal(w, r, err)
 			}
+			return
+		}
+		f, err := s.folders(r.Context(), client.InNamespace(sc.Namespace))
+		if err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+		role := s.roleForRunbookRef(r, f, sc.Namespace, sc.Spec.RunbookRef)
+		if !role.CanSee() {
+			writeError(w, http.StatusNotFound, "schedule "+target+" does not exist")
+			return
+		}
+		if role != config.RoleAdmin {
+			audit(r, action, target, "denied")
+			writeError(w, http.StatusForbidden, "only admins can pause or resume schedules")
 			return
 		}
 		patch := client.MergeFrom(sc.DeepCopy())

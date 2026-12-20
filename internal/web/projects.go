@@ -35,8 +35,10 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	counts := map[string]int{}
-	for _, rb := range list.Items {
-		counts[rb.Namespace]++
+	for i := range list.Items {
+		if s.roleFor(r, &list.Items[i]).CanSee() {
+			counts[list.Items[i].Namespace]++
+		}
 	}
 	out := make([]Project, 0, len(counts))
 	for ns, n := range counts {

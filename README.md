@@ -199,6 +199,7 @@ The same binary serves the UI and its JSON API on `:8080`:
 
 | Role | Can |
 |---|---|
+| `none` | Nothing, unless a grant says otherwise. |
 | `viewer` | See runbooks, runs, logs and schedules. |
 | `operator` | Also start runs and cancel their own. |
 | `admin` | Also approve or reject runs, cancel anyone's, and pause schedules. |
@@ -220,6 +221,36 @@ channels:
     url: https://discord.com/api/webhooks/...
 externalURL: https://taskfleets.example.com   # for links in notifications
 ```
+
+A user's `role` applies everywhere. **Grants** give users or groups another
+role in a project (a namespace, or `*` for all) or in a folder of it:
+
+```yaml
+users:
+  - name: nina
+    role: none                  # sees nothing by default
+    groups: [dba]
+    passwordHash: "$2a$12$..."
+grants:
+  - project: platform
+    folder: database            # this folder and the ones under it
+    role: operator
+    groups: [dba]
+  - project: platform
+    folder: database/backups
+    role: admin                 # approves and pauses schedules here
+    groups: [dba]
+  - project: homelab
+    folder: secrets
+    role: none                  # takes the folder away from bob
+    users: [bob]
+```
+
+The most specific grant wins: a named project beats `*`, and a deeper folder
+beats a shallower one, so a grant can also remove access. Among grants that are
+equally specific, the highest role wins. Runbooks, runs, approvals and
+schedules a user cannot see are left out of every list, and opening them
+directly answers as if they did not exist.
 
 `taskfleets hash-password` reads a password (12 characters or more) and prints
 its bcrypt hash. A `webhook` channel gets the event as JSON.

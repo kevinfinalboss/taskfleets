@@ -278,7 +278,8 @@ func main() {
 			setupLog.Error(err, "Failed to set up the web UI")
 			os.Exit(1)
 		}
-		if err := mgr.Add(&web.Server{Client: mgr.GetClient(), Auth: auth, Logs: logs, Addr: webAddr}); err != nil {
+		server := &web.Server{Client: mgr.GetClient(), Auth: auth, Access: cfg, Logs: logs, Addr: webAddr}
+		if err := mgr.Add(server); err != nil {
 			setupLog.Error(err, "Failed to add the web UI")
 			os.Exit(1)
 		}
