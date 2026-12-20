@@ -4,8 +4,8 @@ Lightweight, Kubernetes-native runbooks. Define an operational task once, with
 typed parameters, and run it on demand in its own pod, with its own
 permissions.
 
-> **Status: early development.** Runs, the web UI, approvals, schedules and
-> notifications work. APIs may change.
+> **Status: early development.** Runs, steps, the web UI, approvals,
+> schedules, webhooks, API tokens and notifications work. APIs may change.
 
 ## Why
 
@@ -14,12 +14,22 @@ JVM, a database and their own idea of hosts and permissions. taskfleets keeps
 everything in Kubernetes:
 
 - **Runbooks are CRDs.** Keep them in Git, review them like code.
-- **Every run is a pod.** Isolated, with logs, a timeout and no retries.
+- **Every run is a pod.** Isolated, with logs and a timeout; retries only
+  when you ask for them.
+- **Steps.** Several scripts in order, each in its own pod, with outputs
+  handed to the next, cleanup steps that run on failure, and steps that run
+  other runbooks.
+- **Secrets stay secret.** Secret params and variables never land in the
+  `Run`, and their values are masked in the logs.
 - **Least privilege per runbook.** Each runbook names its own service account;
   without one, its pod gets no API access at all.
 - **No database.** State lives in `Runbook`, `Run` and `Schedule` objects.
 - **Approvals.** A runbook can hold every run until someone else approves it.
 - **Schedules.** Run a runbook on a cron, in any time zone.
+- **Webhooks.** Alertmanager, CI or anything else starts runs by calling a
+  URL with a token, with params read from the request body.
+- **API tokens.** Personal tokens for scripts and pipelines, with the role of
+  their owner.
 - **Notifications.** Discord, Slack or any webhook, when a run waits for
   approval, succeeds or fails.
 - **A web UI for the people who run them.** Pick a runbook, fill in a form
@@ -105,7 +115,10 @@ project.
 | `script` | Shell script, run with `sh -ec`. Set this or `command`. |
 | `command` | Command and arguments, for runbooks with their own image. |
 | `image` | Image to run. Defaults to the runner image (bash, kubectl, curl, jq). |
-| `params` | Typed inputs: `string` (with optional `pattern`), `number`, `boolean`, `choice`. They reach the container as `TF_PARAM_<NAME>`. |
+| `params` | Typed inputs: `string` (with optional `pattern`), `number`, `boolean`, `choice`, `secret`. They reach the container as `TF_PARAM_<NAME>`. |
+| `steps` | Run several scripts or commands in order instead of one: see [Steps](#steps). |
+| `env` | Variables for every step: `{name, value}` or `{name, secret: {name, key}}` from a Secret of the namespace, masked in the logs. |
+| `retries` | Runs a failed script again, up to this many times, with a growing wait. With steps, set it per step. |
 | `serviceAccountName` | Account the pod runs as. Without one, no API token is mounted. |
 | `timeoutSeconds` | Stops the run after this long. Default 600. |
 | `historyLimit` | Finished runs kept. Default 20. |
@@ -114,7 +127,7 @@ project.
 | `approval.approvers` | Users who may decide, besides admins. Nobody approves their own run. |
 | `notify` | List of `{channel, on}`: a channel from the config file and the events to send (`AwaitingApproval`, `Succeeded`, `Failed`). |
 
-Every pod also gets `TF_RUN` and `TF_RUNBOOK`.
+Every pod also gets `TF_RUN`, `TF_RUNBOOK` and `TF_STEP`.
 
 ### Projects and folders
 
@@ -159,11 +172,11 @@ spec:
 ```
 
 taskfleets reads every `.yaml` and `.yml` file under `path` and applies the
-Runbooks and Schedules it finds to the namespace, with server-side apply.
+Runbooks, Schedules and Webhooks it finds to the namespace, with server-side apply.
 
 - **Folders come from the repository.** `platform/database/backups/pg.yaml`
   shows under `database/backups`, unless the file sets `folder` itself.
-- **Only Runbooks and Schedules**, and only in the GitSource's namespace. A
+- **Only Runbooks, Schedules and Webhooks**, and only in the GitSource's namespace. A
   file with anything else, or with another namespace, is skipped and shown
   as a problem in the UI. A repository cannot create a RoleBinding.
 - **Deleting a file deletes its runbook.** A file that fails to parse keeps
@@ -269,6 +282,125 @@ spec:
 Scheduled runs are started by `schedule/<name>`, and go through approval like
 any other run.
 
+### Steps
+
+```yaml
+spec:
+  serviceAccountName: deployer
+  steps:
+    - name: build-tag
+      script: |
+        echo "image-tag=$(date +%Y%m%d)-$TF_PARAM_SERVICE" >> "$TF_OUTPUTS"
+    - name: deploy
+      retries: 2
+      script: kubectl set image deploy/$TF_PARAM_SERVICE app=registry/app:$TF_OUT_BUILD_TAG_IMAGE_TAG
+    - name: notify
+      runbook: post-to-discord
+      params:
+        message: "deployed $(params.service) at $(steps.build-tag.outputs.image-tag)"
+    - name: rollback
+      when: OnFailure
+      script: kubectl rollout undo deploy/$TF_PARAM_SERVICE
+```
+
+Each step runs in a pod of its own once the step before it ends, and has its
+own logs; the run page shows each step and its logs apart.
+
+| Field | Description |
+|---|---|
+| `script`, `command` | What the step runs, as for a runbook. |
+| `runbook`, `params` | Runs another runbook of the namespace as a run of its own, with its rules and approval. Params can use `$(params.<name>)` and `$(steps.<step>.outputs.<key>)`. Runbooks call each other at most 3 levels deep. |
+| `image`, `serviceAccountName`, `timeoutSeconds`, `env` | Override the runbook's, for this step. |
+| `retries` | Runs a failed step again, up to this many times. |
+| `when` | `OnSuccess` (default) runs it if no step before failed; `OnFailure` only if one did, for cleanup or rollback; `Always` either way. |
+| `continueOnError` | A failure of this step does not fail the run or stop the next steps. |
+
+A step hands values on by writing `key=value` lines to the file in
+`$TF_OUTPUTS`. Later steps get them as `TF_OUT_<STEP>_<KEY>`, upper-cased with
+dashes as underscores; the run shows them next to the step. Kubernetes keeps 4
+KiB of them per step.
+
+To start a runbook whose steps run other runbooks, a person must be allowed
+to run those too.
+
+### Secrets
+
+```yaml
+spec:
+  params:
+    - name: db-password
+      type: secret
+      required: true
+  env:
+    - name: API_KEY
+      secret: {name: monitoring-creds, key: api-key}
+```
+
+A `secret` param shows as a password field. Its value goes to a Secret that
+the run owns, so it goes away with the run, and never into the `Run` object;
+the pod reads it with `secretKeyRef`. Runs with secret params cannot be run
+again with the same values: start a new one. A secret param cannot have a
+default, come from a schedule or a webhook, or be passed to another runbook.
+
+Values of secret params and of `env` entries from Secrets are replaced by
+`****` in the logs, even when split across writes. For that, each step's pod
+gets the taskfleets binary from an init container that uses the controller's
+own image; the controller finds it by reading its own pod. Set
+`--tools-image` to use another image, or `--tools-image=none` to run steps
+without masking and outputs.
+
+### Webhooks
+
+```yaml
+apiVersion: taskfleets.com/v1alpha1
+kind: Webhook
+metadata:
+  name: restart-on-alert
+spec:
+  runbookRef: restart-app
+  # one run per firing alert in an Alertmanager notification
+  forEach: '{.alerts[?(@.status=="firing")]}'
+  params:
+    - name: deployment
+      from: "{.labels.deployment}"
+    - name: namespace
+      from: "{.labels.namespace}"
+  tokenHash: sha256:4f1c...  # from the UI, or `taskfleets hash-token`
+```
+
+`POST /hooks/<namespace>/<name>` with `Authorization: Bearer <token>` (or
+`?token=<token>` for callers that cannot set headers) starts runs. Params are
+fixed `value`s or `from` a JSONPath into the JSON body, or into each item
+with `forEach`, up to 10 runs per call. They are checked like any other run's,
+so a caller can only send values the runbook accepts.
+
+Only the token's SHA-256 is stored. An admin makes a token on the
+**Webhooks** page; for webhooks synced from Git the page gives the hash to
+commit. Without the UI:
+
+```console
+$ taskfleets hash-token --new
+token: 3b1f...
+hash:  sha256:9a0c...
+```
+
+With `concurrencyPolicy: Forbid`, the default, a call with the same params as
+a run of this webhook that is still going starts nothing, so a repeated alert
+does not pile up runs. `suspend: true` refuses calls. Runs are started by
+`webhook:<name>` and go through approval like any other run.
+
+For Alertmanager:
+
+```yaml
+receivers:
+  - name: taskfleets
+    webhook_configs:
+      - url: https://taskfleets.example.com/hooks/ops/restart-on-alert
+        http_config:
+          authorization:
+            credentials_file: /etc/alertmanager/secrets/taskfleets-token
+```
+
 ## Web UI
 
 The same binary serves the UI and its JSON API on `:8080`:
@@ -282,6 +414,26 @@ The same binary serves the UI and its JSON API on `:8080`:
 - **Approvals**: runs waiting for a decision, with their parameters.
 - **Schedules**: when each runs next and how its last run went.
 - **Cancel**: stop a run that is waiting or running.
+- **Webhooks**: what calls each runbook, when it was last called, and its
+  tokens.
+
+### API tokens
+
+Everything the UI does goes through its JSON API, which also takes personal
+tokens: make one under **API tokens** (the key in the sidebar) and send it as
+`Authorization: Bearer tft_...`. A token acts as its owner, with their current
+role, and stops working when they are removed from the config. A token cannot
+make or delete tokens. Admins can delete anyone's.
+
+```console
+$ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"params":{"service":"api"}}' \
+    https://taskfleets.example.com/api/runbooks/ops/restart/runs
+{"namespace":"ops","name":"restart-x7k2p"}
+```
+
+Only hashes are kept, in the Secret `taskfleets-tokens` of the namespace
+taskfleets runs in, which its Role names and no other.
 
 ### Users and roles
 

@@ -1,0 +1,46 @@
+# A runbook with steps: outputs handed on, a step that runs another runbook,
+# a cleanup step, a secret param, and a webhook that starts it.
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: release-notes
+spec:
+  description: Builds a version string in steps, then greets someone.
+  folder: examples/steps
+  params:
+    - name: who
+      required: true
+    - name: api-token
+      type: secret
+      description: Not really used; shows that secret values are masked.
+  env:
+    - name: GREETING
+      value: hello
+  steps:
+    - name: version
+      script: |
+        echo "the token is $TF_PARAM_API_TOKEN, but you will only see stars"
+        echo "version=1.$(date +%s)" >> "$TF_OUTPUTS"
+    - name: check
+      retries: 1
+      script: |
+        echo "checking version $TF_OUT_VERSION_VERSION"
+        test -n "$TF_OUT_VERSION_VERSION"
+    - name: greet
+      runbook: hello
+      params:
+        who: "$(params.who)"
+    - name: cleanup
+      when: OnFailure
+      script: echo "something failed, cleaning up"
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Webhook
+metadata:
+  name: release-notes
+spec:
+  runbookRef: release-notes
+  params:
+    - name: who
+      from: "{.who}"
+  # make a token on the Webhooks page, or with `taskfleets hash-token --new`
