@@ -1,0 +1,562 @@
+// Package web serves the taskfleets UI and the JSON API behind it.
+package web
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
+	"github.com/kevinfinalboss/taskfleets/internal/executor"
+	"github.com/kevinfinalboss/taskfleets/internal/params"
+)
+
+// +kubebuilder:rbac:groups=taskfleets.com,resources=runs,verbs=create
+// +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
+
+//go:embed all:dist
+var dist embed.FS
+
+// Server is the HTTP side of taskfleets.
+type Server struct {
+	Client client.Client
+	Auth   *Auth
+	Logs   LogSource
+	Addr   string
+
+	// UI overrides the embedded frontend; tests use it.
+	UI fs.FS
+}
+
+// Handler returns the routes of the API and the UI.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/me", s.me)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.logout)
+
+	mux.Handle("GET /api/runbooks", s.authed(s.listRunbooks))
+	mux.Handle("GET /api/runbooks/{ns}/{name}", s.authed(s.getRunbook))
+	mux.Handle("POST /api/runbooks/{ns}/{name}/runs", s.authed(s.startRun))
+	mux.Handle("GET /api/runs", s.authed(s.listRuns))
+	mux.Handle("GET /api/runs/{ns}/{name}", s.authed(s.getRun))
+	mux.Handle("POST /api/runs/{ns}/{name}/rerun", s.authed(s.rerun))
+	mux.Handle("GET /api/runs/{ns}/{name}/logs", s.authed(s.streamLogs))
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "no such API endpoint")
+	})
+
+	mux.Handle("/", s.ui())
+	return securityHeaders(sameOrigin(mux))
+}
+
+// Start serves until ctx ends. It satisfies manager.Runnable, so the server
+// runs alongside the controller.
+func (s *Server) Start(ctx context.Context) error {
+	srv := &http.Server{Addr: s.Addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	logf.FromContext(ctx).Info("web UI listening", "addr", s.Addr, "demo", s.Auth.Demo)
+	select {
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdown)
+	case err := <-errc:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+// NeedLeaderElection lets every replica serve the UI.
+func (s *Server) NeedLeaderElection() bool { return false }
+
+// ---------- session ----------
+
+type meResponse struct {
+	User string `json:"user"`
+	Demo bool   `json:"demo"`
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	user := s.Auth.User(r)
+	if user == "" {
+		writeError(w, http.StatusUnauthorized, "log in to continue")
+		return
+	}
+	writeJSON(w, http.StatusOK, meResponse{User: user, Demo: s.Auth.Demo})
+}
+
+type loginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if s.Auth.Demo {
+		writeJSON(w, http.StatusOK, meResponse{User: visitor, Demo: true})
+		return
+	}
+	if !s.Auth.Check(req.Username, req.Password) {
+		// slows down password guessing
+		time.Sleep(500 * time.Millisecond)
+		writeError(w, http.StatusUnauthorized, "wrong username or password")
+		return
+	}
+	s.Auth.Issue(w, r, req.Username)
+	writeJSON(w, http.StatusOK, meResponse{User: req.Username})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	s.Auth.Clear(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type userKey struct{}
+
+func (s *Server) authed(h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := s.Auth.User(r)
+		if user == "" {
+			writeError(w, http.StatusUnauthorized, "log in to continue")
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
+	})
+}
+
+func userOf(r *http.Request) string {
+	u, _ := r.Context().Value(userKey{}).(string)
+	return u
+}
+
+// ---------- runbooks ----------
+
+// RunbookSummary is a runbook in the catalog.
+type RunbookSummary struct {
+	Namespace    string        `json:"namespace"`
+	Name         string        `json:"name"`
+	Description  string        `json:"description"`
+	Tags         []string      `json:"tags"`
+	ParamCount   int           `json:"paramCount"`
+	LastRunName  string        `json:"lastRunName,omitempty"`
+	LastRunPhase tfv1.RunPhase `json:"lastRunPhase,omitempty"`
+}
+
+// RunbookDetail is a runbook with what the run form needs.
+type RunbookDetail struct {
+	RunbookSummary
+	Params             []tfv1.Param `json:"params"`
+	Script             string       `json:"script,omitempty"`
+	Command            []string     `json:"command,omitempty"`
+	Image              string       `json:"image,omitempty"`
+	ServiceAccountName string       `json:"serviceAccountName,omitempty"`
+	TimeoutSeconds     int64        `json:"timeoutSeconds"`
+	HistoryLimit       int32        `json:"historyLimit"`
+	Runs               []RunSummary `json:"runs"`
+}
+
+func summarize(rb *tfv1.Runbook) RunbookSummary {
+	tags := rb.Spec.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	return RunbookSummary{
+		Namespace:    rb.Namespace,
+		Name:         rb.Name,
+		Description:  rb.Spec.Description,
+		Tags:         tags,
+		ParamCount:   len(rb.Spec.Params),
+		LastRunName:  rb.Status.LastRunName,
+		LastRunPhase: rb.Status.LastRunPhase,
+	}
+}
+
+func (s *Server) listRunbooks(w http.ResponseWriter, r *http.Request) {
+	var list tfv1.RunbookList
+	if err := s.Client.List(r.Context(), &list); err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	out := make([]RunbookSummary, 0, len(list.Items))
+	for i := range list.Items {
+		out = append(out, summarize(&list.Items[i]))
+	}
+	slices.SortFunc(out, func(a, b RunbookSummary) int {
+		return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)
+	})
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) getRunbook(w http.ResponseWriter, r *http.Request) {
+	rb, ok := s.runbook(w, r)
+	if !ok {
+		return
+	}
+	runs, err := s.runs(r.Context(), client.InNamespace(rb.Namespace),
+		client.MatchingLabels{executor.LabelRunbook: rb.Name})
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	detail := RunbookDetail{
+		RunbookSummary:     summarize(rb),
+		Params:             rb.Spec.Params,
+		Command:            rb.Spec.Command,
+		Image:              rb.Spec.Image,
+		ServiceAccountName: rb.Spec.ServiceAccountName,
+		TimeoutSeconds:     rb.Spec.TimeoutSeconds,
+		HistoryLimit:       rb.Spec.HistoryLimit,
+		Runs:               runs,
+	}
+	if detail.Params == nil {
+		detail.Params = []tfv1.Param{}
+	}
+	if rb.Spec.Script != nil {
+		detail.Script = *rb.Spec.Script
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) runbook(w http.ResponseWriter, r *http.Request) (*tfv1.Runbook, bool) {
+	var rb tfv1.Runbook
+	key := client.ObjectKey{Namespace: r.PathValue("ns"), Name: r.PathValue("name")}
+	if err := s.Client.Get(r.Context(), key, &rb); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("runbook %s/%s does not exist", key.Namespace, key.Name))
+		} else {
+			writeInternal(w, r, err)
+		}
+		return nil, false
+	}
+	return &rb, true
+}
+
+type startRequest struct {
+	Params map[string]string `json:"params"`
+}
+
+type startResponse struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
+	rb, ok := s.runbook(w, r)
+	if !ok {
+		return
+	}
+	var req startRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	s.create(w, r, rb, req.Params)
+}
+
+// create checks the params up front, so the form can show the problems
+// instead of creating a run that fails at once.
+func (s *Server) create(w http.ResponseWriter, r *http.Request, rb *tfv1.Runbook, values map[string]string) {
+	if _, err := params.Resolve(rb.Spec.Params, values); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	run := &tfv1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: rb.Name + "-",
+			Namespace:    rb.Namespace,
+			Labels: map[string]string{
+				executor.LabelRunbook:   rb.Name,
+				executor.LabelManagedBy: executor.ManagedBy,
+			},
+		},
+		Spec: tfv1.RunSpec{RunbookRef: rb.Name, Params: values, RequestedBy: userOf(r)},
+	}
+	if err := s.Client.Create(r.Context(), run); err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	logf.FromContext(r.Context()).Info("run requested", "run", run.Name, "namespace", run.Namespace, "user", userOf(r))
+	writeJSON(w, http.StatusCreated, startResponse{Namespace: run.Namespace, Name: run.Name})
+}
+
+// ---------- runs ----------
+
+// RunSummary is a run in a list.
+type RunSummary struct {
+	Namespace      string        `json:"namespace"`
+	Name           string        `json:"name"`
+	Runbook        string        `json:"runbook"`
+	Phase          tfv1.RunPhase `json:"phase"`
+	Reason         string        `json:"reason,omitempty"`
+	RequestedBy    string        `json:"requestedBy,omitempty"`
+	CreatedAt      time.Time     `json:"createdAt"`
+	StartTime      *time.Time    `json:"startTime,omitempty"`
+	CompletionTime *time.Time    `json:"completionTime,omitempty"`
+}
+
+// RunDetail is one run with everything the run page shows.
+type RunDetail struct {
+	RunSummary
+	Params   map[string]string `json:"params"`
+	Message  string            `json:"message,omitempty"`
+	ExitCode *int32            `json:"exitCode,omitempty"`
+	PodName  string            `json:"podName,omitempty"`
+}
+
+func summarizeRun(run *tfv1.Run) RunSummary {
+	phase := run.Status.Phase
+	if phase == "" {
+		phase = tfv1.RunPending
+	}
+	return RunSummary{
+		Namespace:      run.Namespace,
+		Name:           run.Name,
+		Runbook:        run.Spec.RunbookRef,
+		Phase:          phase,
+		Reason:         run.Status.Reason,
+		RequestedBy:    run.Spec.RequestedBy,
+		CreatedAt:      run.CreationTimestamp.Time,
+		StartTime:      timePtr(run.Status.StartTime),
+		CompletionTime: timePtr(run.Status.CompletionTime),
+	}
+}
+
+func timePtr(t *metav1.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	v := t.Time
+	return &v
+}
+
+func (s *Server) runs(ctx context.Context, opts ...client.ListOption) ([]RunSummary, error) {
+	var list tfv1.RunList
+	if err := s.Client.List(ctx, &list, opts...); err != nil {
+		return nil, err
+	}
+	out := make([]RunSummary, 0, len(list.Items))
+	for i := range list.Items {
+		out = append(out, summarizeRun(&list.Items[i]))
+	}
+	// newest first
+	slices.SortFunc(out, func(a, b RunSummary) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	return out, nil
+}
+
+func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
+	var opts []client.ListOption
+	if ns := r.URL.Query().Get("namespace"); ns != "" {
+		opts = append(opts, client.InNamespace(ns))
+	}
+	if rb := r.URL.Query().Get("runbook"); rb != "" {
+		opts = append(opts, client.MatchingLabels{executor.LabelRunbook: rb})
+	}
+	runs, err := s.runs(r.Context(), opts...)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	if phase := tfv1.RunPhase(r.URL.Query().Get("phase")); phase != "" {
+		runs = slices.DeleteFunc(runs, func(run RunSummary) bool { return run.Phase != phase })
+	}
+	writeJSON(w, http.StatusOK, runs)
+}
+
+func (s *Server) run(w http.ResponseWriter, r *http.Request) (*tfv1.Run, bool) {
+	var run tfv1.Run
+	key := client.ObjectKey{Namespace: r.PathValue("ns"), Name: r.PathValue("name")}
+	if err := s.Client.Get(r.Context(), key, &run); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("run %s/%s does not exist", key.Namespace, key.Name))
+		} else {
+			writeInternal(w, r, err)
+		}
+		return nil, false
+	}
+	return &run, true
+}
+
+func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.run(w, r)
+	if !ok {
+		return
+	}
+	p := run.Spec.Params
+	if p == nil {
+		p = map[string]string{}
+	}
+	writeJSON(w, http.StatusOK, RunDetail{
+		RunSummary: summarizeRun(run),
+		Params:     p,
+		Message:    run.Status.Message,
+		ExitCode:   run.Status.ExitCode,
+		PodName:    run.Status.PodName,
+	})
+}
+
+func (s *Server) rerun(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.run(w, r)
+	if !ok {
+		return
+	}
+	var rb tfv1.Runbook
+	if err := s.Client.Get(r.Context(), client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.RunbookRef}, &rb); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "the runbook of this run no longer exists")
+		} else {
+			writeInternal(w, r, err)
+		}
+		return
+	}
+	s.create(w, r, &rb, run.Spec.Params)
+}
+
+// streamLogs sends the run's log lines as server-sent events: "line" for each
+// line, then "end" when the run is over, or "gone" when the logs were removed.
+func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming is not supported")
+		return
+	}
+	key := client.ObjectKey{Namespace: r.PathValue("ns"), Name: r.PathValue("name")}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	send := func(event, data string) {
+		data, _ = jsonString(data)
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+		flusher.Flush()
+	}
+	err := s.Logs.Stream(r.Context(), key, func(line string) { send("line", line) })
+	switch {
+	case errors.Is(err, ErrLogsGone):
+		send("gone", err.Error())
+	case err != nil && r.Context().Err() == nil:
+		logf.FromContext(r.Context()).Error(err, "streaming logs", "run", key.String())
+		send("gone", "could not read the logs of this run")
+	default:
+		send("end", "")
+	}
+}
+
+func jsonString(s string) (string, error) {
+	b, err := json.Marshal(s)
+	return string(b), err
+}
+
+// ---------- UI ----------
+
+func (s *Server) ui() http.Handler {
+	files := s.UI
+	if files == nil {
+		sub, err := fs.Sub(dist, "dist")
+		if err != nil {
+			panic(err)
+		}
+		files = sub
+	}
+	fileServer := http.FileServerFS(files)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		if path != "" {
+			if info, err := fs.Stat(files, path); err == nil && !info.IsDir() {
+				if strings.HasPrefix(path, "assets/") {
+					// file names carry a content hash
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		// any other path is a route of the single-page app
+		index, err := fs.ReadFile(files, "index.html")
+		if err != nil {
+			http.Error(w, "the UI is not built: run `make ui`", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(index)
+	})
+}
+
+// ---------- helpers ----------
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOrigin rejects state-changing requests coming from other sites. Together
+// with SameSite cookies and JSON-only bodies this protects against CSRF.
+func sameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+				writeError(w, http.StatusForbidden, "cross-site requests are not allowed")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		writeError(w, http.StatusUnsupportedMediaType, "send JSON")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, errorResponse{Error: msg})
+}
+
+func writeInternal(w http.ResponseWriter, r *http.Request, err error) {
+	logf.FromContext(r.Context()).Error(err, "request failed", "path", r.URL.Path)
+	writeError(w, http.StatusInternalServerError, "something went wrong; check the taskfleets logs")
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

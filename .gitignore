@@ -28,3 +28,8 @@ go.work
 
 # Kubeconfig might contain secrets
 *.kubeconfig
+
+# web UI: built by `make ui`, embedded at compile time
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+web/node_modules/

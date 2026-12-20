@@ -1,0 +1,100 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, Clock, KeyRound, Package } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router';
+import { api } from '../api';
+import { ParamForm } from '../components/ParamForm';
+import { RunTable } from '../components/RunTable';
+import { Empty, ErrorNote, Loading, PageHeader, Tag } from '../components/ui';
+
+function seconds(s: number) {
+  if (s % 3600 === 0) return `${s / 3600}h`;
+  if (s % 60 === 0) return `${s / 60} min`;
+  return `${s}s`;
+}
+
+export function RunbookDetail() {
+  const { ns = '', name = '' } = useParams();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const rb = useQuery({ queryKey: ['runbook', ns, name], queryFn: () => api.runbook(ns, name), refetchInterval: 5_000 });
+  const start = useMutation({
+    mutationFn: (values: Record<string, string>) => api.startRun(ns, name, values),
+    onSuccess: (run) => {
+      qc.invalidateQueries({ queryKey: ['runs'] });
+      navigate(`/runs/${run.namespace}/${run.name}`);
+    },
+  });
+
+  const back = (
+    <Link to="/" className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-ink-50">
+      <ArrowLeft className="size-4" aria-hidden /> Runbooks
+    </Link>
+  );
+
+  if (rb.isPending) return <Loading />;
+  if (rb.error) return (<>{back}<ErrorNote error={rb.error} /></>);
+  const r = rb.data;
+
+  return (
+    <>
+      <PageHeader title={r.name} back={back}>
+        {r.tags.map((t) => (
+          <Tag key={t}>{t}</Tag>
+        ))}
+      </PageHeader>
+      {r.description && <p className="-mt-5 mb-8 max-w-2xl text-ink-600 dark:text-ink-300">{r.description}</p>}
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+        <section aria-labelledby="run-heading" className="rounded-xl border border-ink-200 bg-white p-6 dark:border-ink-800 dark:bg-ink-900">
+          <h2 id="run-heading" className="mb-5 font-semibold text-ink-900 dark:text-ink-50">
+            Run it
+          </h2>
+          <ParamForm params={r.params} onSubmit={(v) => start.mutate(v)} pending={start.isPending} error={start.error} />
+        </section>
+
+        <section aria-labelledby="what-heading" className="min-w-0">
+          <h2 id="what-heading" className="mb-3 font-semibold text-ink-900 dark:text-ink-50">
+            What it runs
+          </h2>
+          <pre className="max-h-80 overflow-auto rounded-xl bg-ink-900 p-4 font-mono text-[13px] leading-relaxed text-ink-100 dark:bg-ink-950 dark:ring-1 dark:ring-ink-800">
+            {r.script ?? r.command?.join(' ')}
+          </pre>
+          <dl className="mt-4 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-3">
+            <div>
+              <dt className="flex items-center gap-1.5 text-ink-500 dark:text-ink-400">
+                <KeyRound className="size-3.5" aria-hidden /> Permissions
+              </dt>
+              <dd className="mt-0.5 text-ink-800 dark:text-ink-100">{r.serviceAccountName || 'No API access'}</dd>
+            </div>
+            <div>
+              <dt className="flex items-center gap-1.5 text-ink-500 dark:text-ink-400">
+                <Clock className="size-3.5" aria-hidden /> Stops after
+              </dt>
+              <dd className="mt-0.5 text-ink-800 dark:text-ink-100">{seconds(r.timeoutSeconds)}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="flex items-center gap-1.5 text-ink-500 dark:text-ink-400">
+                <Package className="size-3.5" aria-hidden /> Image
+              </dt>
+              <dd className="mt-0.5 truncate text-ink-800 dark:text-ink-100" title={r.image}>
+                {r.image || 'Runner image'}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+
+      <section aria-labelledby="history-heading" className="mt-12">
+        <h2 id="history-heading" className="mb-3 font-semibold text-ink-900 dark:text-ink-50">
+          Recent runs
+          <span className="ml-2 text-sm font-normal text-ink-400">keeps the last {r.historyLimit}</span>
+        </h2>
+        {r.runs.length === 0 ? (
+          <Empty title="Not run yet">Fill in the form above to start the first run.</Empty>
+        ) : (
+          <RunTable runs={r.runs} showRunbook={false} />
+        )}
+      </section>
+    </>
+  );
+}

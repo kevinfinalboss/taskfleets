@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"os"
@@ -28,10 +29,12 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -39,6 +42,7 @@ import (
 	taskfleetsv1alpha1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
 	"github.com/kevinfinalboss/taskfleets/internal/controller"
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
+	"github.com/kevinfinalboss/taskfleets/internal/web"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -62,6 +66,8 @@ func main() {
 	var metricsAddr string
 	var runnerImage string
 	var demo bool
+	var webAddr string
+	var adminUser string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
 	var webhookPort int
@@ -89,6 +95,10 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.StringVar(&runnerImage, "runner-image", defaultRunnerImage,
 		"Image that runs runbook scripts when a runbook sets no image of its own.")
+	flag.StringVar(&webAddr, "web-bind-address", ":8080",
+		"Address the web UI and API listen on. Set to 0 to turn them off.")
+	flag.StringVar(&adminUser, "admin-username", "admin",
+		"Username of the admin account. Its password comes from TASKFLEETS_ADMIN_PASSWORD.")
 	flag.BoolVar(&demo, "demo", false,
 		"Simulate runs instead of creating Jobs. Nothing is executed; meant for public demos.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
@@ -199,11 +209,49 @@ func main() {
 		RunnerImage: runnerImage,
 	}
 	pollInterval := 5 * time.Second
+	var logs web.LogSource
 	if demo {
 		setupLog.Info("Demo mode: runs are simulated and nothing is executed")
-		exec = executor.NewDemoExecutor()
+		demoExec := executor.NewDemoExecutor()
+		exec = demoExec
+		logs = &web.DemoLogs{Client: mgr.GetClient(), Executor: demoExec}
 		// simulated runs last seconds and have no events to wake the controller
 		pollInterval = time.Second
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			t := time.NewTicker(10 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-t.C:
+					demoExec.Forget(time.Hour)
+				}
+			}
+		})); err != nil {
+			setupLog.Error(err, "Failed to add the demo cleanup")
+			os.Exit(1)
+		}
+	} else {
+		clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+		if err != nil {
+			setupLog.Error(err, "Failed to create the Kubernetes client")
+			os.Exit(1)
+		}
+		logs = &web.PodLogs{Client: mgr.GetClient(), Clientset: clientset}
+	}
+
+	if webAddr != "0" {
+		auth, err := web.NewAuth(adminUser, os.Getenv("TASKFLEETS_ADMIN_PASSWORD"),
+			[]byte(os.Getenv("TASKFLEETS_SESSION_KEY")), demo)
+		if err != nil {
+			setupLog.Error(err, "Failed to set up the web UI")
+			os.Exit(1)
+		}
+		if err := mgr.Add(&web.Server{Client: mgr.GetClient(), Auth: auth, Logs: logs, Addr: webAddr}); err != nil {
+			setupLog.Error(err, "Failed to add the web UI")
+			os.Exit(1)
+		}
 	}
 	if err := (&controller.RunReconciler{
 		Client:       mgr.GetClient(),

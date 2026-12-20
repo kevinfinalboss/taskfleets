@@ -4,8 +4,8 @@ Lightweight, Kubernetes-native runbooks. Define an operational task once, with
 typed parameters, and run it on demand in its own pod, with its own
 permissions.
 
-> **Status: early development.** The controller works; the web UI, approvals
-> and schedules are next. APIs may change.
+> **Status: early development.** The controller and the web UI work;
+> approvals and schedules are next. APIs may change.
 
 ## Why
 
@@ -18,6 +18,8 @@ everything in Kubernetes:
 - **Least privilege per runbook.** Each runbook names its own service account;
   without one, its pod gets no API access at all.
 - **No database.** State lives in `Runbook` and `Run` objects.
+- **A web UI for the people who run them.** Pick a runbook, fill in a form
+  built from its parameters, and watch the logs live.
 - **Demo mode.** `--demo` simulates runs without executing anything, for public
   demos and tests.
 
@@ -98,22 +100,53 @@ read-only service account, one that fails, and one that times out.
 
 Every pod also gets `TF_RUN` and `TF_RUNBOOK`.
 
+## Web UI
+
+The same binary serves the UI and its JSON API on `:8080`:
+
+- **Runbooks**: the catalog, with search and tags.
+- **Run form**: one field per parameter, checked as you type and again on the
+  server, so a bad value never becomes a failed run.
+- **Live logs**: lines stream from the pod as it runs.
+- **History**: every run, who started it, how long it took and how it ended,
+  with a button to run it again with the same values.
+
+There is one admin account for now. Set its password, and a session key so
+logins survive restarts:
+
+| Setting | Description |
+|---|---|
+| `TASKFLEETS_ADMIN_PASSWORD` | Required, unless `--demo`. |
+| `TASKFLEETS_SESSION_KEY` | Signs session cookies. Random at each start if unset. |
+| `--admin-username` | Default `admin`. |
+| `--web-bind-address` | Default `:8080`; `0` turns the UI off. |
+
+Sessions last 12 hours in an HttpOnly, SameSite=Strict cookie, and the UI
+ships with a strict Content-Security-Policy. Put it behind TLS (an Ingress or
+Gateway) before exposing it.
+
+In demo mode (`--demo`) there is no login and nothing runs: runs are
+simulated, with made-up logs, so the UI can be shown publicly.
+
 ## Development
 
-Requires Go and access to a cluster. Tests need no cluster.
+Requires Go, Node and access to a cluster. Tests need no cluster.
 
 ```sh
 make test         # unit tests
 make lint         # golangci-lint
+make ui           # build the web UI into the binary
 make dev-install  # apply the CRDs to the current cluster
-make dev-run      # run the controller locally against it
+TASKFLEETS_ADMIN_PASSWORD=... make dev-run   # run taskfleets locally against it
+make ui-dev       # UI with hot reload on :5173, using the local taskfleets
 ```
 
-Run the controller in demo mode with `go run ./cmd/main.go --demo`.
+The UI is React, TypeScript, Vite and Tailwind in [`web/`](web/). It is
+built into `internal/web/dist` and embedded in the Go binary, so taskfleets
+stays a single binary with no Node at runtime.
 
 ## Roadmap
 
-- Web UI: catalog, forms built from params, live logs, history
 - Approvals and notifications (webhooks, Discord)
 - Schedules
 - Git sync: pull runbooks from a repository, and turn UI edits into pull requests

@@ -1,0 +1,44 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'JetBrains Mono', Menlo, monospace;
+
+  /* neutrals with a slight blue cast, like a ship's hull at night */
+  --color-ink-50: #f6f7f9;
+  --color-ink-100: #eceef2;
+  --color-ink-200: #d9dde5;
+  --color-ink-300: #b8bfcc;
+  --color-ink-400: #8a93a5;
+  --color-ink-500: #636c80;
+  --color-ink-600: #4a5265;
+  --color-ink-700: #343a4a;
+  --color-ink-800: #222733;
+  --color-ink-850: #1a1e28;
+  --color-ink-900: #14171f;
+  --color-ink-950: #0d0f14;
+
+  --color-signal-400: #8ea2ff;
+  --color-signal-500: #6f8cff;
+  --color-signal-600: #4a68f0;
+  --color-signal-700: #3a52c4;
+}
+
+html {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-ink-50 text-ink-800 antialiased dark:bg-ink-950 dark:text-ink-200;
+  font-feature-settings: 'cv11', 'ss01';
+}
+
+:focus-visible {
+  @apply outline-2 outline-offset-2 outline-signal-500;
+}

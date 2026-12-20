@@ -1,6 +1,6 @@
 # Image URL to use all building/pushing image targets
 RUNNER_IMG ?= ghcr.io/kevinfinalboss/taskfleets-runner:latest
-IMG ?= controller:latest
+IMG ?= ghcr.io/kevinfinalboss/taskfleets:latest
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 
@@ -70,7 +70,7 @@ dev-install: manifests ## Apply the CRDs to the current cluster.
 
 .PHONY: dev-run
 dev-run: manifests generate ## Run the controller locally against the current cluster.
-	go run ./cmd/main.go --runner-image=$(RUNNER_IMG) --metrics-bind-address=0 --health-probe-bind-address=:18081
+	go run ./cmd/main.go --runner-image=$(RUNNER_IMG) --metrics-bind-address=0 --health-probe-bind-address=:18081 --web-bind-address=127.0.0.1:8080
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
@@ -86,9 +86,17 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 
 ##@ Build
 
+.PHONY: ui
+ui: ## Build the web UI into internal/web/dist, where the binary embeds it.
+	cd web && npm ci && npm run build
+
+.PHONY: ui-dev
+ui-dev: ## Serve the UI with hot reload, proxying /api to a local taskfleets on :8080.
+	cd web && npm run dev
+
 .PHONY: build
-build: manifests generate fmt vet ## Build manager binary.
-	go build -o bin/manager cmd/main.go
+build: manifests generate fmt vet ui ## Build the taskfleets binary, UI included.
+	go build -o bin/taskfleets cmd/main.go
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
@@ -113,7 +121,7 @@ docker-push: ## Push docker image with the manager.
 # - have enabled BuildKit. More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 # - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
 # To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
-PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
+PLATFORMS ?= linux/arm64,linux/amd64
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile

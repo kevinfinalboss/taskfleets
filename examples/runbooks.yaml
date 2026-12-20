@@ -80,3 +80,25 @@ spec:
   timeoutSeconds: 5
   script: |
     sleep 60
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: countdown
+spec:
+  description: Counts down slowly, to show logs arriving live.
+  tags: [example]
+  params:
+    - name: from
+      type: number
+      default: "10"
+      description: Where to start counting.
+  timeoutSeconds: 120
+  script: |
+    i=$TF_PARAM_FROM
+    while [ "$i" -gt 0 ]; do
+      echo "T-minus $i"
+      i=$((i - 1))
+      sleep 1
+    done
+    echo "liftoff"
