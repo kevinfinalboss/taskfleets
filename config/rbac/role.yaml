@@ -1,0 +1,51 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - taskfleets.com
+  resources:
+  - runbooks
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - taskfleets.com
+  resources:
+  - runbooks/status
+  - runs/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - taskfleets.com
+  resources:
+  - runs
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch

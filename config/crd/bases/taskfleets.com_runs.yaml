@@ -1,0 +1,121 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: runs.taskfleets.com
+spec:
+  group: taskfleets.com
+  names:
+    kind: Run
+    listKind: RunList
+    plural: runs
+    singular: run
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.runbookRef
+      name: Runbook
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .spec.requestedBy
+      name: By
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Run is one execution of a Runbook.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: RunSpec is one execution of a runbook. It cannot change after
+              creation.
+            properties:
+              params:
+                additionalProperties:
+                  type: string
+                description: Params are the values of the runbook's parameters.
+                type: object
+              requestedBy:
+                description: RequestedBy records who started the run.
+                type: string
+              runbookRef:
+                description: RunbookRef is the name of the runbook to run, in the
+                  same namespace.
+                minLength: 1
+                type: string
+            required:
+            - runbookRef
+            type: object
+            x-kubernetes-validations:
+            - message: a run cannot change; start a new one
+              rule: self == oldSelf
+          status:
+            description: RunStatus defines the observed state of Run.
+            properties:
+              completionTime:
+                description: CompletionTime is when the run finished.
+                format: date-time
+                type: string
+              exitCode:
+                description: ExitCode of the script or command, once it ended.
+                format: int32
+                type: integer
+              jobName:
+                description: JobName is the Job that runs it.
+                type: string
+              message:
+                description: Message explains the phase to people.
+                type: string
+              phase:
+                description: Phase of the run.
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Failed
+                type: string
+              podName:
+                description: PodName is the pod that ran it, where its logs are.
+                type: string
+              reason:
+                description: Reason is a short, machine-readable cause when the run
+                  failed.
+                type: string
+              startTime:
+                description: StartTime is when the pod started running.
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,0 +1,174 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: runbooks.taskfleets.com
+spec:
+  group: taskfleets.com
+  names:
+    kind: Runbook
+    listKind: RunbookList
+    plural: runbooks
+    shortNames:
+    - rb
+    singular: runbook
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    - jsonPath: .status.lastRunPhase
+      name: Last run
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Runbook is an operational task people can run on demand, with typed
+          parameters, in its own pod.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              RunbookSpec defines what a runbook runs and which inputs it takes.
+              Set Script to run a shell script in the runner image, or Command to run a
+              command of your own image. One of the two is required.
+            properties:
+              command:
+                description: Command and its arguments, run in Image.
+                items:
+                  type: string
+                type: array
+              description:
+                description: Description of what the runbook does.
+                type: string
+              historyLimit:
+                default: 20
+                description: HistoryLimit is how many finished runs of this runbook
+                  are kept.
+                format: int32
+                minimum: 1
+                type: integer
+              image:
+                description: |-
+                  Image runs the script or command. Defaults to the runner image the
+                  controller is configured with.
+                type: string
+              params:
+                description: Params are the inputs a run can set.
+                items:
+                  description: |-
+                    Param declares one input of a runbook. Values reach the container as the
+                    environment variable TF_PARAM_<NAME>, with the name upper-cased and dashes
+                    turned into underscores.
+                  properties:
+                    choices:
+                      description: Choices lists the accepted values when Type is
+                        choice.
+                      items:
+                        type: string
+                      type: array
+                    default:
+                      description: Default value used when the run does not set one.
+                      type: string
+                    description:
+                      description: Description shown next to the form field.
+                      type: string
+                    name:
+                      description: 'Name of the parameter: lower case letters, digits
+                        and dashes.'
+                      pattern: ^[a-z][a-z0-9-]{0,62}$
+                      type: string
+                    pattern:
+                      description: Pattern is a regular expression a string value
+                        must match.
+                      type: string
+                    required:
+                      description: Required parameters must have a value, given by
+                        the run or by Default.
+                      type: boolean
+                    type:
+                      default: string
+                      description: Type of the value.
+                      enum:
+                      - string
+                      - number
+                      - boolean
+                      - choice
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              script:
+                description: |-
+                  Script is a shell script run with `sh -ec` in Image, or in the runner
+                  image when Image is empty.
+                type: string
+              serviceAccountName:
+                description: |-
+                  ServiceAccountName the run's pod uses. Give each runbook its own
+                  account with only the permissions it needs.
+                type: string
+              tags:
+                description: Tags group runbooks in the catalog.
+                items:
+                  type: string
+                type: array
+              timeoutSeconds:
+                default: 600
+                description: TimeoutSeconds stops a run that takes longer.
+                format: int64
+                minimum: 1
+                type: integer
+            type: object
+            x-kubernetes-validations:
+            - message: set either script or command
+              rule: has(self.script) != has(self.command)
+          status:
+            description: RunbookStatus defines the observed state of Runbook.
+            properties:
+              lastRunName:
+                description: LastRunName is the most recent run of this runbook.
+                type: string
+              lastRunPhase:
+                description: LastRunPhase is the phase of the most recent run.
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Failed
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

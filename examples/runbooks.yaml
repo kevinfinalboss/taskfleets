@@ -1,0 +1,82 @@
+# Example runbooks. Apply them to a namespace, then start runs with
+# examples/runs.yaml or your own Run objects.
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: hello
+spec:
+  description: Says hello, to show parameters reaching the script.
+  tags: [example]
+  params:
+    - name: who
+      description: Who to greet.
+      required: true
+      pattern: "^[a-zA-Z ]+$"
+    - name: mood
+      type: choice
+      choices: [happy, grumpy]
+      default: happy
+  script: |
+    echo "hello, $TF_PARAM_WHO"
+    echo "today I am $TF_PARAM_MOOD"
+---
+# The run's pod uses its own service account, which can only read pods.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pod-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pod-reader
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pod-reader
+subjects:
+  - kind: ServiceAccount
+    name: pod-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pod-reader
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: list-pods
+spec:
+  description: Lists the pods of this namespace with kubectl.
+  tags: [example, kubernetes]
+  serviceAccountName: pod-reader
+  script: |
+    kubectl get pods -o wide
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: always-fails
+spec:
+  description: Exits with code 3, to show how failures look.
+  tags: [example]
+  script: |
+    echo "about to fail"
+    exit 3
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: too-slow
+spec:
+  description: Sleeps past its timeout, to show timeouts.
+  tags: [example]
+  timeoutSeconds: 5
+  script: |
+    sleep 60

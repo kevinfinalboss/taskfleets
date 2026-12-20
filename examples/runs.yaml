@@ -1,0 +1,11 @@
+# Example runs of the runbooks in examples/runbooks.yaml.
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Run
+metadata:
+  generateName: hello-
+spec:
+  runbookRef: hello
+  requestedBy: kevin
+  params:
+    who: Kevin
