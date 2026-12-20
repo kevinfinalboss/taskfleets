@@ -74,6 +74,11 @@ func check(p tfv1.Param, value string) error {
 			return fmt.Errorf("%q must be true or false", value)
 		}
 	case tfv1.ParamChoice:
+		if p.ChoicesFrom != nil {
+			// the choices come from the cluster when the form opens; the
+			// web checks the value against them
+			return nil
+		}
 		if !slices.Contains(p.Choices, value) {
 			return fmt.Errorf("%q is not one of %s", value, strings.Join(p.Choices, ", "))
 		}

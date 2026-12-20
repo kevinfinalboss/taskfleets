@@ -40,6 +40,7 @@ const (
 // environment variable TF_PARAM_<NAME>, with the name upper-cased and dashes
 // turned into underscores.
 // +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'secret' || !has(self.default)",message="secret params cannot have a default"
+// +kubebuilder:validation:XValidation:rule="!has(self.choicesFrom) || (has(self.type) && self.type == 'choice')",message="choicesFrom is for choice params"
 type Param struct {
 	// Name of the parameter: lower case letters, digits and dashes.
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]{0,62}$`
@@ -66,9 +67,73 @@ type Param struct {
 	// +optional
 	Choices []string `json:"choices,omitempty"`
 
+	// ChoicesFrom fills the choices when the form opens, instead of a fixed
+	// list.
+	// +optional
+	ChoicesFrom *ChoicesFrom `json:"choicesFrom,omitempty"`
+
 	// Pattern is a regular expression a string value must match.
 	// +optional
 	Pattern string `json:"pattern,omitempty"`
+}
+
+// ChoicesFrom says where the choices of a param come from.
+type ChoicesFrom struct {
+	// Kubernetes lists the names of objects in the cluster, as the
+	// runbook's service account sees them: a runbook can only offer what it
+	// may touch.
+	Kubernetes *KubernetesChoices `json:"kubernetes"`
+}
+
+// KubernetesChoices lists objects of one resource.
+type KubernetesChoices struct {
+	// APIVersion of the resource, such as v1 or apps/v1.
+	// +kubebuilder:default=v1
+	// +optional
+	APIVersion string `json:"apiVersion,omitempty"`
+
+	// Resource is the plural name, such as deployments.
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9]*$`
+	Resource string `json:"resource"`
+
+	// Namespace to list in. It can use $(params.<name>), so one param
+	// picks the namespace and another the object in it. Empty lists
+	// cluster-scoped objects, such as namespaces.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Namespace string `json:"namespace,omitempty"`
+
+	// LabelSelector narrows the list, such as app.kubernetes.io/part-of=media.
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	LabelSelector string `json:"labelSelector,omitempty"`
+}
+
+// RunConcurrencyPolicy says what happens to a run while another one of the
+// same runbook is going.
+// +kubebuilder:validation:Enum=Allow;Forbid;Queue
+type RunConcurrencyPolicy string
+
+const (
+	// RunsAllow runs them side by side.
+	RunsAllow RunConcurrencyPolicy = "Allow"
+	// RunsForbid fails the new run at once.
+	RunsForbid RunConcurrencyPolicy = "Forbid"
+	// RunsQueue holds the new run until the others end, oldest first.
+	RunsQueue RunConcurrencyPolicy = "Queue"
+)
+
+// Concurrency limits runs of a runbook to one at a time.
+type Concurrency struct {
+	// Policy for a run while another is going.
+	Policy RunConcurrencyPolicy `json:"policy"`
+
+	// KeyParams limits the rule to runs with the same values of these
+	// params, such as the database a restore writes to. Empty means every
+	// run of the runbook.
+	// +optional
+	// +listType=set
+	KeyParams []string `json:"keyParams,omitempty"`
 }
 
 // EnvVar is an environment variable of a runbook's steps, set to a value or
@@ -261,6 +326,11 @@ type RunbookSpec struct {
 	// Approval, when required, holds each run until someone approves it.
 	// +optional
 	Approval *ApprovalPolicy `json:"approval,omitempty"`
+
+	// Concurrency allows one run at a time, of the runbook or of each set
+	// of values of some params. Without it runs go side by side.
+	// +optional
+	Concurrency *Concurrency `json:"concurrency,omitempty"`
 
 	// Notify sends a message to a channel when runs reach some states.
 	// Channels are defined in the taskfleets config, so no URL or token is

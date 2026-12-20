@@ -49,6 +49,7 @@ const (
 	ReasonCancelled       = "Cancelled"
 	ReasonStepFailed      = "StepFailed"
 	ReasonTooDeep         = "TooDeep"
+	ReasonBusy            = "Busy"
 )
 
 // RunSpec is one execution of a runbook. What to run cannot change after

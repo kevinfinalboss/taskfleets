@@ -80,6 +80,30 @@ spec:
                 items:
                   type: string
                 type: array
+              concurrency:
+                description: |-
+                  Concurrency allows one run at a time, of the runbook or of each set
+                  of values of some params. Without it runs go side by side.
+                properties:
+                  keyParams:
+                    description: |-
+                      KeyParams limits the rule to runs with the same values of these
+                      params, such as the database a restore writes to. Empty means every
+                      run of the runbook.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  policy:
+                    description: Policy for a run while another is going.
+                    enum:
+                    - Allow
+                    - Forbid
+                    - Queue
+                    type: string
+                required:
+                - policy
+                type: object
               description:
                 description: Description of what the runbook does.
                 type: string
@@ -194,6 +218,44 @@ spec:
                       items:
                         type: string
                       type: array
+                    choicesFrom:
+                      description: |-
+                        ChoicesFrom fills the choices when the form opens, instead of a fixed
+                        list.
+                      properties:
+                        kubernetes:
+                          description: |-
+                            Kubernetes lists the names of objects in the cluster, as the
+                            runbook's service account sees them: a runbook can only offer what it
+                            may touch.
+                          properties:
+                            apiVersion:
+                              default: v1
+                              description: APIVersion of the resource, such as v1
+                                or apps/v1.
+                              type: string
+                            labelSelector:
+                              description: LabelSelector narrows the list, such as
+                                app.kubernetes.io/part-of=media.
+                              maxLength: 512
+                              type: string
+                            namespace:
+                              description: |-
+                                Namespace to list in. It can use $(params.<name>), so one param
+                                picks the namespace and another the object in it. Empty lists
+                                cluster-scoped objects, such as namespaces.
+                              maxLength: 253
+                              type: string
+                            resource:
+                              description: Resource is the plural name, such as deployments.
+                              pattern: ^[a-z][a-z0-9]*$
+                              type: string
+                          required:
+                          - resource
+                          type: object
+                      required:
+                      - kubernetes
+                      type: object
                     default:
                       description: Default value used when the run does not set one.
                       type: string
@@ -229,6 +291,9 @@ spec:
                   x-kubernetes-validations:
                   - message: secret params cannot have a default
                     rule: '!has(self.type) || self.type != ''secret'' || !has(self.default)'
+                  - message: choicesFrom is for choice params
+                    rule: '!has(self.choicesFrom) || (has(self.type) && self.type
+                      == ''choice'')'
                 type: array
                 x-kubernetes-list-map-keys:
                 - name
