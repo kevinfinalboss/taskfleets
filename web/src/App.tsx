@@ -9,6 +9,8 @@ import { Runbooks } from './pages/Runbooks';
 import { RunDetail } from './pages/RunDetail';
 import { Runs } from './pages/Runs';
 import { Schedules } from './pages/Schedules';
+import { Tokens } from './pages/Tokens';
+import { Webhooks } from './pages/Webhooks';
 
 const router = createBrowserRouter([
   { path: '/login', element: <Login /> },
@@ -23,6 +25,8 @@ const router = createBrowserRouter([
       { path: 'runs/:ns/:name', element: <RunDetail /> },
       { path: 'approvals', element: <Approvals /> },
       { path: 'schedules', element: <Schedules /> },
+      { path: 'webhooks', element: <Webhooks /> },
+      { path: 'tokens', element: <Tokens /> },
       { path: '*', element: <Empty title="Nothing here">This page does not exist.</Empty> },
     ],
   },

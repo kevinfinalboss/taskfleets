@@ -6,6 +6,8 @@ import { splitFolder } from '../folders';
 import { ParamForm } from '../components/ParamForm';
 import { RunTable } from '../components/RunTable';
 import { ScheduleList } from '../components/ScheduleList';
+import { EnvList, StepPlan } from '../components/Steps';
+import { WebhookList } from '../components/WebhookList';
 import { Empty, ErrorNote, Loading, PageHeader, Tag } from '../components/ui';
 
 function eventLabel(e: string) {
@@ -24,7 +26,8 @@ export function RunbookDetail() {
   const qc = useQueryClient();
   const rb = useQuery({ queryKey: ['runbook', ns, name], queryFn: () => api.runbook(ns, name), refetchInterval: 5_000 });
   const start = useMutation({
-    mutationFn: (values: Record<string, string>) => api.startRun(ns, name, values),
+    mutationFn: ({ values, secrets }: { values: Record<string, string>; secrets: Record<string, string> }) =>
+      api.startRun(ns, name, values, secrets),
     onSuccess: (run) => {
       qc.invalidateQueries({ queryKey: ['runs'] });
       navigate(`/runs/${run.namespace}/${run.name}`);
@@ -90,7 +93,7 @@ export function RunbookDetail() {
             </p>
           )}
           {r.canRun ? (
-            <ParamForm params={r.params} onSubmit={(v) => start.mutate(v)} pending={start.isPending} error={start.error} />
+            <ParamForm params={r.params} onSubmit={(values, secrets) => start.mutate({ values, secrets })} pending={start.isPending} error={start.error} />
           ) : (
             <p className="text-sm text-ink-500 dark:text-ink-400">You can look, but your role does not let you start runs.</p>
           )}
@@ -99,10 +102,21 @@ export function RunbookDetail() {
         <section aria-labelledby="what-heading" className="min-w-0">
           <h2 id="what-heading" className="mb-3 font-semibold text-ink-900 dark:text-ink-50">
             What it runs
+            {r.steps.length > 0 && <span className="ml-2 text-sm font-normal text-ink-400">{r.steps.length} steps, in order</span>}
           </h2>
-          <pre className="max-h-80 overflow-auto rounded-xl bg-ink-900 p-4 font-mono text-[13px] leading-relaxed text-ink-100 dark:bg-ink-950 dark:ring-1 dark:ring-ink-800">
-            {r.script ?? r.command?.join(' ')}
-          </pre>
+          {r.steps.length > 0 ? (
+            <StepPlan ns={r.namespace} steps={r.steps} />
+          ) : (
+            <pre className="max-h-80 overflow-auto rounded-xl bg-ink-900 p-4 font-mono text-[13px] leading-relaxed text-ink-100 dark:bg-ink-950 dark:ring-1 dark:ring-ink-800">
+              {r.script ?? r.command?.join(' ')}
+            </pre>
+          )}
+          {r.env.length > 0 && (
+            <div className="mt-4">
+              <h3 className="mb-1.5 text-sm text-ink-500 dark:text-ink-400">Variables</h3>
+              <EnvList env={r.env} />
+            </div>
+          )}
           <dl className="mt-4 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-3">
             <div>
               <dt className="flex items-center gap-1.5 text-ink-500 dark:text-ink-400">
@@ -150,6 +164,15 @@ export function RunbookDetail() {
           </dl>
         </section>
       </div>
+
+      {r.webhooks.length > 0 && (
+        <section aria-labelledby="webhooks-heading" className="mt-12">
+          <h2 id="webhooks-heading" className="mb-3 font-semibold text-ink-900 dark:text-ink-50">
+            Webhooks
+          </h2>
+          <WebhookList hooks={r.webhooks} showRunbook={false} />
+        </section>
+      )}
 
       {r.schedules.length > 0 && (
         <section aria-labelledby="schedules-heading" className="mt-12">

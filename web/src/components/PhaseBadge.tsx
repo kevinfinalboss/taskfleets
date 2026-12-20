@@ -46,6 +46,10 @@ export function reasonLabel(reason: string): string {
       return 'Cancelled';
     case 'Rejected':
       return 'Rejected';
+    case 'StepFailed':
+      return 'Step failed';
+    case 'TooDeep':
+      return 'Too deep';
     default:
       return reason;
   }

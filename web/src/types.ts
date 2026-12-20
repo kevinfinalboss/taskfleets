@@ -4,7 +4,7 @@ export type Phase = 'Pending' | 'AwaitingApproval' | 'Running' | 'Succeeded' | '
 
 export type Role = 'none' | 'viewer' | 'operator' | 'admin';
 
-export type ParamType = 'string' | 'number' | 'boolean' | 'choice';
+export type ParamType = 'string' | 'number' | 'boolean' | 'choice' | 'secret';
 
 export interface Param {
   name: string;
@@ -20,6 +20,8 @@ export interface Me {
   user: string;
   role: Role;
   demo: boolean;
+  /** Whether the user can make personal API tokens. */
+  tokens: boolean;
 }
 
 export interface RunbookSummary {
@@ -41,6 +43,7 @@ export interface RunSummary {
   phase: Phase;
   reason?: string;
   requestedBy?: string;
+  trigger?: string;
   createdAt: string;
   startTime?: string;
   completionTime?: string;
@@ -61,6 +64,86 @@ export interface RunbookDetail extends RunbookSummary {
   notify: { channel: string; on: string[] }[];
   schedules: ScheduleSummary[];
   canRun: boolean;
+  steps: Step[];
+  env: EnvVar[];
+  webhooks: WebhookSummary[];
+}
+
+export type StepWhen = 'OnSuccess' | 'OnFailure' | 'Always';
+
+export interface Step {
+  name: string;
+  script?: string;
+  command?: string[];
+  runbook?: string;
+  params?: Record<string, string>;
+  image?: string;
+  serviceAccountName?: string;
+  env?: EnvVar[];
+  timeoutSeconds?: number;
+  retries?: number;
+  when?: StepWhen;
+  continueOnError?: boolean;
+}
+
+export interface EnvVar {
+  name: string;
+  value?: string;
+  secret?: { name: string; key: string };
+}
+
+export type StepPhase = 'Pending' | 'Running' | 'Succeeded' | 'Failed' | 'Skipped';
+
+export interface StepStatus {
+  name: string;
+  phase?: StepPhase;
+  reason?: string;
+  message?: string;
+  jobName?: string;
+  podName?: string;
+  runName?: string;
+  exitCode?: number;
+  attempts?: number;
+  startTime?: string;
+  completionTime?: string;
+  outputs?: Record<string, string>;
+}
+
+export interface WebhookParam {
+  name: string;
+  value?: string;
+  from?: string;
+}
+
+export interface WebhookSummary {
+  namespace: string;
+  name: string;
+  runbook: string;
+  path: string;
+  params: WebhookParam[];
+  forEach?: string;
+  concurrencyPolicy: 'Allow' | 'Forbid';
+  suspended: boolean;
+  hasToken: boolean;
+  lastCallTime?: string;
+  lastRunName?: string;
+  message?: string;
+  gitPath?: string;
+  canManage: boolean;
+}
+
+export interface WebhookToken {
+  token: string;
+  hash: string;
+  /** False for webhooks from Git: the hash must be committed first. */
+  applied: boolean;
+}
+
+export interface APIToken {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsed?: string;
 }
 
 export interface SyncProblem {
@@ -157,6 +240,9 @@ export interface RunDetail extends RunSummary {
   canApprove: boolean;
   canCancel: boolean;
   canRerun: boolean;
+  steps: StepStatus[];
+  secretParams?: string[];
+  parent?: { run: string; step: string; depth: number };
 }
 
 export const finished = (p: Phase) => p === 'Succeeded' || p === 'Failed';

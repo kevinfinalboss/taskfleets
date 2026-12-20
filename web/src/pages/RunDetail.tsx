@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Ban, RotateCcw } from 'lucide-react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api } from '../api';
 import { absolute, duration, relative } from '../format';
 import { Decide } from '../components/Decide';
 import { LogView } from '../components/LogView';
 import { PhaseBadge } from '../components/PhaseBadge';
+import { StepTimeline } from '../components/Steps';
 import { Button, ErrorNote, Loading, PageHeader } from '../components/ui';
 import { finished } from '../types';
 
@@ -13,6 +15,7 @@ export function RunDetail() {
   const { ns = '', name = '' } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const [step, setStep] = useState('');
   const run = useQuery({
     queryKey: ['run', ns, name],
     queryFn: () => api.run(ns, name),
@@ -92,6 +95,16 @@ export function RunDetail() {
           <dt className="text-ink-500 dark:text-ink-400">Started by</dt>
           <dd className="mt-1 text-ink-900 dark:text-ink-50" title={absolute(r.createdAt)}>
             {r.requestedBy || 'unknown'}, {relative(r.createdAt)}
+            {r.parent ? (
+              <span className="block text-xs text-ink-500 dark:text-ink-400">
+                step {r.parent.step} of{' '}
+                <Link to={`/runs/${r.namespace}/${r.parent.run}`} className="hover:underline">
+                  {r.parent.run}
+                </Link>
+              </span>
+            ) : (
+              r.trigger && <span className="block text-xs text-ink-500 dark:text-ink-400">{r.trigger}</span>
+            )}
           </dd>
         </div>
         <div>
@@ -146,8 +159,18 @@ export function RunDetail() {
         </p>
       )}
 
-      {params.length > 0 && (
+      {(params.length > 0 || (r.secretParams?.length ?? 0) > 0) && (
         <div className="mb-6 flex flex-wrap gap-2">
+          {r.secretParams?.map((k) => (
+            <span
+              key={k}
+              className="inline-flex max-w-full items-center overflow-hidden rounded-md border border-amber-500/30 font-mono text-xs"
+              title="Secret: kept in a Secret owned by this run and hidden in the logs"
+            >
+              <span className="bg-amber-500/10 px-2 py-1 text-amber-700 dark:text-amber-400">{k}</span>
+              <span className="px-2 py-1 text-ink-400">••••••</span>
+            </span>
+          ))}
           {params.map(([k, v]) => (
             <span
               key={k}
@@ -160,8 +183,27 @@ export function RunDetail() {
         </div>
       )}
 
+      {r.steps.length > 1 && (
+        <section aria-labelledby="steps-heading" className="mb-6">
+          <h2 id="steps-heading" className="mb-3 font-semibold text-ink-900 dark:text-ink-50">
+            Steps
+          </h2>
+          <StepTimeline ns={r.namespace} steps={r.steps} selected={step} onSelect={setStep} />
+        </section>
+      )}
+
       {r.phase === 'AwaitingApproval' || (!r.startTime && done) ? null : (
-        <LogView url={api.logsUrl(r.namespace, r.name)} live={!done} />
+        <>
+          {step && (
+            <p className="mb-2 text-sm text-ink-500 dark:text-ink-400">
+              Logs of step <span className="font-mono text-ink-800 dark:text-ink-100">{step}</span>{' '}
+              <button type="button" onClick={() => setStep('')} className="ml-1 underline hover:text-ink-900 dark:hover:text-ink-50">
+                show all
+              </button>
+            </p>
+          )}
+          <LogView url={api.logsUrl(r.namespace, r.name, step || undefined)} live={!done} />
+        </>
       )}
     </>
   );

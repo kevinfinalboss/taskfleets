@@ -40,7 +40,8 @@ export function ParamForm({
   error,
 }: {
   params: Param[];
-  onSubmit: (values: Record<string, string>) => void;
+  /** values are plain params; secrets go to a Secret, never into the run. */
+  onSubmit: (values: Record<string, string>, secrets: Record<string, string>) => void;
   pending: boolean;
   error: unknown;
 }) {
@@ -54,7 +55,12 @@ export function ParamForm({
     setTouched(true);
     if (!valid) return;
     // send only what was filled in: the server applies the defaults
-    onSubmit(Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '')));
+    const secret = new Set(params.filter((p) => p.type === 'secret').map((p) => p.name));
+    const filled = Object.entries(values).filter(([, v]) => v !== '');
+    onSubmit(
+      Object.fromEntries(filled.filter(([k]) => !secret.has(k))),
+      Object.fromEntries(filled.filter(([k]) => secret.has(k))),
+    );
   };
 
   const set = (name: string, v: string) => setValues((s) => ({ ...s, [name]: v }));
@@ -68,7 +74,9 @@ export function ParamForm({
         const border = err
           ? 'border-rose-500 focus:border-rose-500'
           : 'border-ink-200 focus:border-signal-500 dark:border-ink-700';
-        const hint = p.description || (p.pattern ? `Matches ${p.pattern}` : '');
+        const hint =
+          p.description ||
+          (p.type === 'secret' ? 'Hidden in the logs and kept out of the run; not saved for reruns.' : p.pattern ? `Matches ${p.pattern}` : '');
         const describedBy = [hint && `${id}-hint`, err && `${id}-err`].filter(Boolean).join(' ') || undefined;
         return (
           <div key={p.name}>
@@ -88,6 +96,7 @@ export function ParamForm({
               <>
                 <label htmlFor={id} className="mb-1.5 flex items-baseline gap-2 text-sm font-medium text-ink-800 dark:text-ink-100">
                   <span className="font-mono">{p.name}</span>
+                  {p.type === 'secret' && <span className="text-xs font-normal text-amber-600 dark:text-amber-400">secret</span>}
                   {p.required && <span className="text-xs font-normal text-ink-400">required</span>}
                 </label>
                 {p.type === 'choice' ? (
@@ -109,6 +118,7 @@ export function ParamForm({
                 ) : (
                   <input
                     id={id}
+                    type={p.type === 'secret' ? 'password' : 'text'}
                     inputMode={p.type === 'number' ? 'decimal' : undefined}
                     value={values[p.name]}
                     onChange={(e) => set(p.name, e.target.value)}
@@ -116,7 +126,7 @@ export function ParamForm({
                     className={`${field} ${border}`}
                     aria-invalid={!!err}
                     aria-describedby={describedBy}
-                    autoComplete="off"
+                    autoComplete={p.type === 'secret' ? 'new-password' : 'off'}
                     spellCheck={false}
                   />
                 )}

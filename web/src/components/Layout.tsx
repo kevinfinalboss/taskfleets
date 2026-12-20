@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, CalendarClock, Hand, History, LogOut, Moon, Sun } from 'lucide-react';
-import { Navigate, NavLink, Outlet, useLocation } from 'react-router';
+import { BookOpen, CalendarClock, Hand, History, KeyRound, LogOut, Moon, Sun, Webhook } from 'lucide-react';
+import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router';
 import { api, ApiError } from '../api';
 import { SessionContext } from '../session';
 import { useTheme } from '../theme';
@@ -21,6 +21,7 @@ const nav = [
   { to: '/runs', label: 'Runs', icon: History, end: false },
   { to: '/approvals', label: 'Approvals', icon: Hand, end: false },
   { to: '/schedules', label: 'Schedules', icon: CalendarClock, end: false },
+  { to: '/webhooks', label: 'Webhooks', icon: Webhook, end: false },
 ];
 
 export function Layout() {
@@ -77,7 +78,7 @@ export function Layout() {
                 }
               >
                 <Icon className="size-4" aria-hidden />
-                <span className={to === '/approvals' || to === '/schedules' ? 'hidden sm:inline' : ''}>{label}</span>
+                <span className={to === '/approvals' || to === '/schedules' || to === '/webhooks' ? 'hidden sm:inline' : ''}>{label}</span>
                 {to === '/approvals' && waiting > 0 && (
                   <span className="ml-auto rounded-full bg-amber-500 px-1.5 text-[11px] leading-[18px] font-semibold text-white tabular-nums dark:text-ink-950">
                     {waiting}
@@ -92,6 +93,16 @@ export function Layout() {
               {me.data.user}
               <span className="block text-xs text-ink-400 dark:text-ink-500">{me.data.role === 'none' ? 'per project' : me.data.role}</span>
             </span>
+            {me.data.tokens && (
+              <Link
+                to="/tokens"
+                className="rounded-lg p-2 text-ink-500 hover:bg-ink-100 hover:text-ink-900 dark:text-ink-400 dark:hover:bg-ink-800 dark:hover:text-ink-50"
+                aria-label="API tokens"
+                title="API tokens"
+              >
+                <KeyRound className="size-4" />
+              </Link>
+            )}
             <button
               type="button"
               onClick={toggle}

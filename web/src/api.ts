@@ -1,4 +1,5 @@
 import type {
+  APIToken,
   Approval,
   Me,
   Project,
@@ -10,6 +11,8 @@ import type {
   ScheduleSummary,
   Source,
   SyncProblem,
+  WebhookSummary,
+  WebhookToken,
 } from './types';
 
 export class ApiError extends Error {
@@ -44,8 +47,8 @@ export const api = {
   projects: () => request<Project[]>('GET', '/api/projects'),
   runbooks: () => request<RunbookSummary[]>('GET', '/api/runbooks'),
   runbook: (ns: string, name: string) => request<RunbookDetail>('GET', `/api/runbooks/${enc(ns)}/${enc(name)}`),
-  startRun: (ns: string, name: string, params: Record<string, string>) =>
-    request<{ namespace: string; name: string }>('POST', `/api/runbooks/${enc(ns)}/${enc(name)}/runs`, { params }),
+  startRun: (ns: string, name: string, params: Record<string, string>, secretParams: Record<string, string> = {}) =>
+    request<{ namespace: string; name: string }>('POST', `/api/runbooks/${enc(ns)}/${enc(name)}/runs`, { params, secretParams }),
   runs: (filters: { phase?: string; runbook?: string } = {}) => {
     const q = new URLSearchParams(Object.entries(filters).filter(([, v]) => v) as [string, string][]);
     return request<RunSummary[]>('GET', `/api/runs${q.size ? `?${q}` : ''}`);
@@ -68,5 +71,11 @@ export const api = {
     request<SaveResult>('PUT', `/api/runbooks/${enc(ns)}/${enc(name)}/source`, body),
   createRunbook: (ns: string, body: { yaml: string; message: string }) =>
     request<SaveResult>('POST', `/api/projects/${enc(ns)}/runbooks`, body),
-  logsUrl: (ns: string, name: string) => `/api/runs/${enc(ns)}/${enc(name)}/logs`,
+  logsUrl: (ns: string, name: string, step?: string) =>
+    `/api/runs/${enc(ns)}/${enc(name)}/logs${step ? `?step=${enc(step)}` : ''}`,
+  webhooks: () => request<WebhookSummary[]>('GET', '/api/webhooks'),
+  webhookToken: (ns: string, name: string) => request<WebhookToken>('POST', `/api/webhooks/${enc(ns)}/${enc(name)}/token`, {}),
+  tokens: () => request<APIToken[]>('GET', '/api/tokens'),
+  createToken: (name: string) => request<APIToken & { token: string }>('POST', '/api/tokens', { name }),
+  deleteToken: (id: string) => request<void>('DELETE', `/api/tokens/${enc(id)}`),
 };

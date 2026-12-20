@@ -136,7 +136,13 @@ export function LogView({ url, live }: { url: string; live: boolean }) {
                 {lines.map((l, i) => (
                   <tr key={i} className="hover:bg-white/[0.03]">
                     <td className="w-12 pr-4 pl-4 text-right align-top text-ink-600 select-none tabular-nums">{i + 1}</td>
-                    <td className="pr-4 break-all whitespace-pre-wrap">{l || '\u00a0'}</td>
+                    <td
+                      className={`pr-4 break-all whitespace-pre-wrap ${
+                        l.startsWith('── ') && l.endsWith(' ──') ? 'pt-2 font-semibold text-signal-400' : ''
+                      }`}
+                    >
+                      {l || '\u00a0'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
