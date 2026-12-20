@@ -115,7 +115,7 @@ project.
 | `script` | Shell script, run with `sh -ec`. Set this or `command`. |
 | `command` | Command and arguments, for runbooks with their own image. |
 | `image` | Image to run. Defaults to the runner image (bash, kubectl, curl, jq). |
-| `params` | Typed inputs: `string` (with optional `pattern`), `number`, `boolean`, `choice`, `secret`. They reach the container as `TF_PARAM_<NAME>`. |
+| `params` | Typed inputs: `string` (with optional `pattern`), `number`, `boolean`, `choice`, `secret`. They reach the container as `TF_PARAM_<NAME>`. A `choice` can list its choices from the cluster: see [Choices from the cluster](#choices-from-the-cluster). |
 | `steps` | Run several scripts or commands in order instead of one: see [Steps](#steps). |
 | `env` | Variables for every step: `{name, value}` or `{name, secret: {name, key}}` from a Secret of the namespace, masked in the logs. |
 | `retries` | Runs a failed script again, up to this many times, with a growing wait. With steps, set it per step. |
@@ -125,9 +125,49 @@ project.
 | `folder` | Where it sits in the catalog, such as `database/backups`. Slashes nest folders. |
 | `approval.required` | Hold each run until someone approves or rejects it. |
 | `approval.approvers` | Users who may decide, besides admins. Nobody approves their own run. |
+| `concurrency` | One run at a time: see [One run at a time](#one-run-at-a-time). |
 | `notify` | List of `{channel, on}`: a channel from the config file and the events to send (`AwaitingApproval`, `Succeeded`, `Failed`). |
 
 Every pod also gets `TF_RUN`, `TF_RUNBOOK` and `TF_STEP`.
+
+### Choices from the cluster
+
+A `choice` param can offer what exists instead of a fixed list. The form lists
+the objects when it opens, as the runbook's `serviceAccountName` sees them, so a
+runbook offers only what it may touch. `namespace` can use another param:
+
+```yaml
+params:
+  - name: namespace
+    type: choice
+    choices: [apps, monitoring]
+  - name: deployment
+    type: choice
+    choicesFrom:
+      kubernetes:
+        apiVersion: apps/v1
+        resource: deployments
+        namespace: $(params.namespace)
+        # labelSelector: app.kubernetes.io/part-of=media
+```
+
+The server checks the value against the list again when the run starts, from
+the UI, the API or a webhook. taskfleets needs `impersonate` on service
+accounts for this; the runbook's account needs `list` on the resource.
+
+### One run at a time
+
+```yaml
+concurrency:
+  policy: Queue        # or Forbid; Allow is the default
+  keyParams: [database]
+```
+
+With `Forbid` a run is refused while another of the runbook is going; the UI
+says so before creating it. With `Queue` it waits, oldest first, and starts when
+the others end. `keyParams` narrows the rule to runs with the same values of
+those params, so restoring two different databases can still go side by side.
+Runs waiting for approval do not hold the queue.
 
 ### Projects and folders
 
@@ -415,7 +455,25 @@ The same binary serves the UI and its JSON API on `:8080`:
 - **Schedules**: when each runs next and how its last run went.
 - **Cancel**: stop a run that is waiting or running.
 - **Webhooks**: what calls each runbook, when it was last called, and its
-  tokens.
+  tokens. Admins create, edit, suspend and delete them; in Git projects a
+  change opens a pull request, like runbooks.
+- **Audit log**: who started, approved, cancelled or changed what, for admins
+  of each project. The latest entries are kept in the ConfigMap
+  `taskfleets-audit` of taskfleets' namespace; every entry is also in the
+  controller's log.
+
+### Logs after the pod is gone
+
+Run logs come from the pods, which Kubernetes removes about a day after the
+run. If a collector ships pod logs to [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/),
+as `victoria-logs-collector` does, point taskfleets at it and older runs keep
+their logs:
+
+```console
+--log-archive-url=http://victoria-logs.monitoring:9428
+```
+
+The lines are the same as the pod printed, so secrets stay masked.
 
 ### API tokens
 
