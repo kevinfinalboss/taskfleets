@@ -65,6 +65,10 @@ type RunReconciler struct {
 
 	// Notifier sends messages for runbooks that ask for them. Optional.
 	Notifier Notifier
+
+	// APIReader reads runs uncached, so two runs started at once both see
+	// each other under a concurrency rule. Defaults to the client.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runs,verbs=get;list;watch;create;update;patch;delete
@@ -160,10 +164,41 @@ func (r *RunReconciler) start(ctx context.Context, run *tfv1.Run, runbook *tfv1.
 		return ctrl.Result{}, r.finish(ctx, run, runbook, tfv1.ReasonTooDeep,
 			fmt.Sprintf("runbooks call each other more than %d levels deep", MaxDepth))
 	}
+	if res, waiting, err := r.takeTurn(ctx, run, runbook); waiting || err != nil {
+		return res, err
+	}
 	run.Status.Steps = initialSteps(runbook)
 	run.Status.Phase = tfv1.RunPending
 	run.Status.Message = "starting"
 	return r.advance(ctx, run, runbook)
+}
+
+// takeTurn applies the runbook's concurrency rule: a run with another of
+// the same key going fails with Forbid, or waits its turn with Queue.
+// waiting is true when the run must not start now.
+func (r *RunReconciler) takeTurn(ctx context.Context, run *tfv1.Run, runbook *tfv1.Runbook) (ctrl.Result, bool, error) {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	blocker, err := Blocker(ctx, reader, runbook, run)
+	if err != nil || blocker == nil {
+		return ctrl.Result{}, false, err
+	}
+	if runbook.Spec.Concurrency.Policy == tfv1.RunsForbid {
+		return ctrl.Result{}, true, r.finish(ctx, run, runbook, tfv1.ReasonBusy,
+			"run "+blocker.Name+" of this runbook is still going, and it runs one at a time")
+	}
+	msg := "waiting for run " + blocker.Name + " to finish: this runbook runs one at a time"
+	if run.Status.Phase != tfv1.RunPending || run.Status.Message != msg {
+		run.Status.Phase = tfv1.RunPending
+		run.Status.Message = msg
+		if err := r.Status().Update(ctx, run); err != nil {
+			return ctrl.Result{}, true, err
+		}
+		r.event(run, corev1.EventTypeNormal, "Queued", "Hold", "%s", msg)
+	}
+	return ctrl.Result{RequeueAfter: r.PollInterval}, true, nil
 }
 
 // decided records the approval decision, once: a decided run leaves the
