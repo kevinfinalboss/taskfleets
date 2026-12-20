@@ -159,6 +159,22 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG}
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" apply -f -
 
+# The running install: kept apart from `deploy`, which would replace the
+# Deployment's flags, such as --runner-image.
+DEPLOY_NAMESPACE ?= taskfleets
+DEPLOY_NAME ?= taskfleets-controller-manager
+COMMIT ?= $(shell git rev-parse --short=7 HEAD)
+
+.PHONY: deploy-commit
+deploy-commit: kustomize ## Roll the running install to the image CI published for COMMIT (default HEAD), after updating CRDs and RBAC.
+	@docker buildx imagetools inspect $(IMG:%:latest=%):sha-$(COMMIT) >/dev/null 2>&1 || \
+		{ echo "ghcr has no image for $(COMMIT) yet: wait for the Release workflow"; exit 1; }
+	"$(KUSTOMIZE)" build config/default \
+		| awk 'BEGIN{RS="\n---\n"; ORS="\n---\n"} !/(^|\n)kind: (Deployment|Service|Namespace|ServiceAccount)\n/' \
+		| "$(KUBECTL)" apply -f -
+	"$(KUBECTL)" -n $(DEPLOY_NAMESPACE) set image deploy/$(DEPLOY_NAME) manager=$(IMG:%:latest=%):sha-$(COMMIT)
+	"$(KUBECTL)" -n $(DEPLOY_NAMESPACE) rollout status deploy/$(DEPLOY_NAME) --timeout=180s
+
 .PHONY: undeploy
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -

@@ -539,6 +539,18 @@ TASKFLEETS_ADMIN_PASSWORD=... make dev-run   # run taskfleets locally against it
 make ui-dev       # UI with hot reload on :5173, using the local taskfleets
 ```
 
+Each commit on `main` whose tests pass gets its images published by the
+Release workflow, as `ghcr.io/kevinfinalboss/taskfleets:sha-<commit>` and
+`taskfleets-runner:sha-<commit>`, plus `latest`. To roll a running install to
+the current commit, after updating its CRDs and RBAC:
+
+```sh
+make deploy-commit                 # or COMMIT=abc1234 for another one
+```
+
+It changes only the Deployment's image, so flags set on the install, such as
+`--runner-image`, stay.
+
 The UI is React, TypeScript, Vite and Tailwind in [`web/`](web/). It is
 built into `internal/web/dist` and embedded in the Go binary, so taskfleets
 stays a single binary with no Node at runtime.
