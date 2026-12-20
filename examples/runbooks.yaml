@@ -102,3 +102,38 @@ spec:
       sleep 1
     done
     echo "liftoff"
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: restart-deployment
+spec:
+  description: Pretends to restart a deployment. Someone else has to approve each run first.
+  tags: [example, approval]
+  params:
+    - name: deployment
+      required: true
+      pattern: "^[a-z0-9-]+$"
+      description: Which deployment to restart.
+    - name: reason
+      required: true
+      description: Why, for whoever approves it.
+  approval:
+    required: true
+  timeoutSeconds: 60
+  script: |
+    echo "Restarting $TF_PARAM_DEPLOYMENT because: $TF_PARAM_REASON"
+    sleep 3
+    echo "Done."
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Schedule
+metadata:
+  name: hello-every-5-min
+spec:
+  runbookRef: hello
+  cron: "*/5 * * * *"
+  timeZone: America/Sao_Paulo
+  params:
+    who: the scheduler
+  concurrencyPolicy: Forbid

@@ -1,10 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Clock, KeyRound, Package } from 'lucide-react';
+import { ArrowLeft, Bell, Clock, Hand, KeyRound, Package } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api } from '../api';
 import { ParamForm } from '../components/ParamForm';
 import { RunTable } from '../components/RunTable';
+import { ScheduleList } from '../components/ScheduleList';
 import { Empty, ErrorNote, Loading, PageHeader, Tag } from '../components/ui';
+
+function eventLabel(e: string) {
+  return e === 'AwaitingApproval' ? 'approval' : e.toLowerCase();
+}
 
 function seconds(s: number) {
   if (s % 3600 === 0) return `${s / 3600}h`;
@@ -49,7 +54,20 @@ export function RunbookDetail() {
           <h2 id="run-heading" className="mb-5 font-semibold text-ink-900 dark:text-ink-50">
             Run it
           </h2>
-          <ParamForm params={r.params} onSubmit={(v) => start.mutate(v)} pending={start.isPending} error={start.error} />
+          {r.approval?.required && (
+            <p className="-mt-2 mb-5 flex gap-2 rounded-lg bg-amber-500/8 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+              <Hand className="mt-0.5 size-4 shrink-0" aria-hidden />
+              <span>
+                Runs wait for approval
+                {r.approval.approvers?.length ? ` from ${r.approval.approvers.join(', ')} or an admin` : ' from an admin'}.
+              </span>
+            </p>
+          )}
+          {r.canRun ? (
+            <ParamForm params={r.params} onSubmit={(v) => start.mutate(v)} pending={start.isPending} error={start.error} />
+          ) : (
+            <p className="text-sm text-ink-500 dark:text-ink-400">You can look, but your role does not let you start runs.</p>
+          )}
         </section>
 
         <section aria-labelledby="what-heading" className="min-w-0">
@@ -80,9 +98,28 @@ export function RunbookDetail() {
                 {r.image || 'Runner image'}
               </dd>
             </div>
+            {r.notify.length > 0 && (
+              <div className="sm:col-span-3">
+                <dt className="flex items-center gap-1.5 text-ink-500 dark:text-ink-400">
+                  <Bell className="size-3.5" aria-hidden /> Notifies
+                </dt>
+                <dd className="mt-0.5 text-ink-800 dark:text-ink-100">
+                  {r.notify.map((n) => `${n.channel} (${n.on.map(eventLabel).join(', ')})`).join(' · ')}
+                </dd>
+              </div>
+            )}
           </dl>
         </section>
       </div>
+
+      {r.schedules.length > 0 && (
+        <section aria-labelledby="schedules-heading" className="mt-12">
+          <h2 id="schedules-heading" className="mb-3 font-semibold text-ink-900 dark:text-ink-50">
+            Schedules
+          </h2>
+          <ScheduleList schedules={r.schedules} showRunbook={false} />
+        </section>
+      )}
 
       <section aria-labelledby="history-heading" className="mt-12">
         <h2 id="history-heading" className="mb-3 font-semibold text-ink-900 dark:text-ink-50">
@@ -90,7 +127,7 @@ export function RunbookDetail() {
           <span className="ml-2 text-sm font-normal text-ink-400">keeps the last {r.historyLimit}</span>
         </h2>
         {r.runs.length === 0 ? (
-          <Empty title="Not run yet">Fill in the form above to start the first run.</Empty>
+          <Empty title="Not run yet">{r.canRun ? 'Fill in the form above to start the first run.' : 'Nobody has run it yet.'}</Empty>
         ) : (
           <RunTable runs={r.runs} showRunbook={false} />
         )}

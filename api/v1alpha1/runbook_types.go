@@ -116,6 +116,52 @@ type RunbookSpec struct {
 	// +kubebuilder:default=20
 	// +optional
 	HistoryLimit int32 `json:"historyLimit,omitempty"`
+
+	// Approval, when required, holds each run until someone approves it.
+	// +optional
+	Approval *ApprovalPolicy `json:"approval,omitempty"`
+
+	// Notify sends a message to a channel when runs reach some states.
+	// Channels are defined in the taskfleets config, so no URL or token is
+	// stored here.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=10
+	Notify []Notification `json:"notify,omitempty"`
+}
+
+// ApprovalPolicy says who must approve runs before they start.
+type ApprovalPolicy struct {
+	// Required holds every run until it is approved or rejected.
+	Required bool `json:"required"`
+
+	// Approvers are the users who may decide, besides admins. Nobody can
+	// approve a run they asked for.
+	// +optional
+	// +listType=set
+	Approvers []string `json:"approvers,omitempty"`
+}
+
+// NotifyEvent is a moment worth telling people about.
+// +kubebuilder:validation:Enum=AwaitingApproval;Succeeded;Failed
+type NotifyEvent string
+
+const (
+	NotifyAwaitingApproval NotifyEvent = "AwaitingApproval"
+	NotifySucceeded        NotifyEvent = "Succeeded"
+	NotifyFailed           NotifyEvent = "Failed"
+)
+
+// Notification sends some events of this runbook's runs to a channel.
+type Notification struct {
+	// Channel is the name of a channel in the taskfleets config.
+	// +kubebuilder:validation:MinLength=1
+	Channel string `json:"channel"`
+
+	// On lists the events to send.
+	// +kubebuilder:validation:MinItems=1
+	// +listType=set
+	On []NotifyEvent `json:"on"`
 }
 
 // RunbookStatus defines the observed state of Runbook.
@@ -131,6 +177,7 @@ type RunbookStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="runbook names are at most 63 characters"
 // +kubebuilder:resource:shortName=rb
 // +kubebuilder:printcolumn:name="Description",type=string,JSONPath=`.spec.description`
 // +kubebuilder:printcolumn:name="Last run",type=string,JSONPath=`.status.lastRunPhase`

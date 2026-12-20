@@ -128,6 +128,14 @@ func (d *DemoExecutor) Logs(run *tfv1.Run) []string {
 
 // Forget drops runs older than the given age, so a long-running demo does not
 // keep them in memory forever.
+// Cancel drops the simulated run.
+func (d *DemoExecutor) Cancel(_ context.Context, run *tfv1.Run) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.runs, run.Namespace+"/"+run.Name)
+	return nil
+}
+
 func (d *DemoExecutor) Forget(olderThan time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

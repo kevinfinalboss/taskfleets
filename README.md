@@ -4,8 +4,8 @@ Lightweight, Kubernetes-native runbooks. Define an operational task once, with
 typed parameters, and run it on demand in its own pod, with its own
 permissions.
 
-> **Status: early development.** The controller and the web UI work;
-> approvals and schedules are next. APIs may change.
+> **Status: early development.** Runs, the web UI, approvals, schedules and
+> notifications work. APIs may change.
 
 ## Why
 
@@ -17,7 +17,11 @@ everything in Kubernetes:
 - **Every run is a pod.** Isolated, with logs, a timeout and no retries.
 - **Least privilege per runbook.** Each runbook names its own service account;
   without one, its pod gets no API access at all.
-- **No database.** State lives in `Runbook` and `Run` objects.
+- **No database.** State lives in `Runbook`, `Run` and `Schedule` objects.
+- **Approvals.** A runbook can hold every run until someone else approves it.
+- **Schedules.** Run a runbook on a cron, in any time zone.
+- **Notifications.** Discord, Slack or any webhook, when a run waits for
+  approval, succeeds or fails.
 - **A web UI for the people who run them.** Pick a runbook, fill in a form
   built from its parameters, and watch the logs live.
 - **Demo mode.** `--demo` simulates runs without executing anything, for public
@@ -34,12 +38,17 @@ Runbook (what to run, which params)      Run (one execution, with values)
                      Job → pod (sh -ec script, TF_PARAM_* env)
                               │ watches
                               ▼
-               Run status: Pending → Running → Succeeded / Failed
+   Run status: Pending → (AwaitingApproval) → Running → Succeeded / Failed
 ```
 
 A run fails before starting when its parameters are invalid or its runbook does
 not exist, and the message lists every problem at once. Finished runs beyond the
 runbook's `historyLimit` are deleted, oldest first.
+
+Rejected and cancelled runs end as `Failed`, with reason `Rejected` or
+`Cancelled`. Cancelling a running run deletes its Job and pod. The controller
+also records Kubernetes Events on each run (started, approved, rejected,
+cancelled, finished), so `kubectl describe run` tells the whole story.
 
 ## Example
 
@@ -84,7 +93,8 @@ today I am happy
 ```
 
 More in [`examples/`](examples/): a runbook that uses `kubectl` through its own
-read-only service account, one that fails, and one that times out.
+read-only service account, one that fails, one that times out, one that needs
+approval, and a schedule.
 
 ### Runbook fields
 
@@ -97,8 +107,52 @@ read-only service account, one that fails, and one that times out.
 | `serviceAccountName` | Account the pod runs as. Without one, no API token is mounted. |
 | `timeoutSeconds` | Stops the run after this long. Default 600. |
 | `historyLimit` | Finished runs kept. Default 20. |
+| `approval.required` | Hold each run until someone approves or rejects it. |
+| `approval.approvers` | Users who may decide, besides admins. Nobody approves their own run. |
+| `notify` | List of `{channel, on}`: a channel from the config file and the events to send (`AwaitingApproval`, `Succeeded`, `Failed`). |
 
 Every pod also gets `TF_RUN` and `TF_RUNBOOK`.
+
+### Approvals
+
+```yaml
+spec:
+  approval:
+    required: true
+    approvers: [alice]
+```
+
+Runs of this runbook wait in `AwaitingApproval` and show up on the
+**Approvals** page. An admin or a listed approver approves them, with an
+optional comment, or rejects them, with a required one. Who decided, when and
+why is kept in the run's `spec.approval`.
+
+### Schedules
+
+```yaml
+apiVersion: taskfleets.com/v1alpha1
+kind: Schedule
+metadata:
+  name: nightly-cleanup
+spec:
+  runbookRef: cleanup
+  cron: "0 3 * * *"
+  timeZone: America/Sao_Paulo
+  params:
+    dryRun: "false"
+```
+
+| Field | Description |
+|---|---|
+| `cron` | Five-field cron expression, or a shortcut such as `@hourly`. |
+| `timeZone` | IANA name. Default UTC. |
+| `params` | Values for each run. |
+| `suspend` | Pauses the schedule. Admins can also pause and resume it in the UI. |
+| `concurrencyPolicy` | `Forbid` (default) skips a run while the previous one is going; `Allow` starts it anyway. |
+| `startingDeadlineSeconds` | How late a missed run may still start, for example after a restart. Default 300. |
+
+Scheduled runs are started by `schedule/<name>`, and go through approval like
+any other run.
 
 ## Web UI
 
@@ -110,16 +164,48 @@ The same binary serves the UI and its JSON API on `:8080`:
 - **Live logs**: lines stream from the pod as it runs.
 - **History**: every run, who started it, how long it took and how it ended,
   with a button to run it again with the same values.
+- **Approvals**: runs waiting for a decision, with their parameters.
+- **Schedules**: when each runs next and how its last run went.
+- **Cancel**: stop a run that is waiting or running.
 
-There is one admin account for now. Set its password, and a session key so
-logins survive restarts:
+### Users and roles
+
+| Role | Can |
+|---|---|
+| `viewer` | See runbooks, runs, logs and schedules. |
+| `operator` | Also start runs and cancel their own. |
+| `admin` | Also approve or reject runs, cancel anyone's, and pause schedules. |
+
+Users and notification channels live in a config file, usually mounted from a
+Secret and passed with `--config`:
+
+```yaml
+users:
+  - name: alice
+    role: admin
+    passwordHash: "$2a$12$..."   # taskfleets hash-password
+  - name: bob
+    role: operator
+    passwordHash: "$2a$12$..."
+channels:
+  ops:
+    type: discord              # discord, slack or webhook
+    url: https://discord.com/api/webhooks/...
+externalURL: https://taskfleets.example.com   # for links in notifications
+```
+
+`taskfleets hash-password` reads a password (12 characters or more) and prints
+its bcrypt hash. A `webhook` channel gets the event as JSON.
 
 | Setting | Description |
 |---|---|
-| `TASKFLEETS_ADMIN_PASSWORD` | Required, unless `--demo`. |
+| `--config` | The file above. Optional. |
+| `TASKFLEETS_ADMIN_PASSWORD` | An extra admin account, named by `--admin-username` (default `admin`). Optional when the config file has users. |
 | `TASKFLEETS_SESSION_KEY` | Signs session cookies. Random at each start if unset. |
-| `--admin-username` | Default `admin`. |
 | `--web-bind-address` | Default `:8080`; `0` turns the UI off. |
+
+Every action people take (login, run, approve, reject, cancel, pause) is
+written to the log as an `audit` line, with the user and the outcome.
 
 Sessions last 12 hours in an HttpOnly, SameSite=Strict cookie, and the UI
 ships with a strict Content-Security-Policy. Put it behind TLS (an Ingress or
@@ -127,6 +213,19 @@ Gateway) before exposing it.
 
 In demo mode (`--demo`) there is no login and nothing runs: runs are
 simulated, with made-up logs, so the UI can be shown publicly.
+
+## Metrics
+
+With `--metrics-bind-address`, taskfleets exposes Prometheus metrics next to
+the controller-runtime ones:
+
+| Metric | Labels |
+|---|---|
+| `taskfleets_runs_finished_total` | namespace, runbook, phase, reason |
+| `taskfleets_run_duration_seconds` | namespace, runbook, phase |
+| `taskfleets_approval_wait_seconds` | namespace, runbook, approved |
+| `taskfleets_schedule_runs_total` | namespace, schedule, outcome |
+| `taskfleets_runs` (gauge, runs that exist now) | namespace, runbook, phase |
 
 ## Development
 
@@ -147,8 +246,6 @@ stays a single binary with no Node at runtime.
 
 ## Roadmap
 
-- Approvals and notifications (webhooks, Discord)
-- Schedules
 - Git sync: pull runbooks from a repository, and turn UI edits into pull requests
 - Targets outside the cluster (AWS SSM, SSH)
 - Helm chart

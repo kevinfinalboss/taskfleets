@@ -24,3 +24,13 @@ export function duration(start?: string, end?: string, now = Date.now()): string
 export function absolute(iso?: string): string {
   return iso ? new Date(iso).toLocaleString() : '';
 }
+
+/** A time ahead of now, like the next run of a schedule. */
+export function until(iso?: string, now = Date.now()): string {
+  if (!iso) return '—';
+  const s = Math.max(0, Math.round((new Date(iso).getTime() - now) / 1000));
+  if (s < 45) return 'in a moment';
+  if (s < 2700) return rtf.format(Math.round(s / 60), 'minute');
+  if (s < 64800) return rtf.format(Math.round(s / 3600), 'hour');
+  return rtf.format(Math.round(s / 86400), 'day');
+}

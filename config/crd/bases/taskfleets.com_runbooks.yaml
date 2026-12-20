@@ -56,6 +56,25 @@ spec:
               Set Script to run a shell script in the runner image, or Command to run a
               command of your own image. One of the two is required.
             properties:
+              approval:
+                description: Approval, when required, holds each run until someone
+                  approves it.
+                properties:
+                  approvers:
+                    description: |-
+                      Approvers are the users who may decide, besides admins. Nobody can
+                      approve a run they asked for.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  required:
+                    description: Required holds every run until it is approved or
+                      rejected.
+                    type: boolean
+                required:
+                - required
+                type: object
               command:
                 description: Command and its arguments, run in Image.
                 items:
@@ -76,6 +95,40 @@ spec:
                   Image runs the script or command. Defaults to the runner image the
                   controller is configured with.
                 type: string
+              notify:
+                description: |-
+                  Notify sends a message to a channel when runs reach some states.
+                  Channels are defined in the taskfleets config, so no URL or token is
+                  stored here.
+                items:
+                  description: Notification sends some events of this runbook's runs
+                    to a channel.
+                  properties:
+                    channel:
+                      description: Channel is the name of a channel in the taskfleets
+                        config.
+                      minLength: 1
+                      type: string
+                    "on":
+                      description: On lists the events to send.
+                      items:
+                        description: NotifyEvent is a moment worth telling people
+                          about.
+                        enum:
+                        - AwaitingApproval
+                        - Succeeded
+                        - Failed
+                        type: string
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                  required:
+                  - channel
+                  - "on"
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-type: atomic
               params:
                 description: Params are the inputs a run can set.
                 items:
@@ -160,6 +213,7 @@ spec:
                 description: LastRunPhase is the phase of the most recent run.
                 enum:
                 - Pending
+                - AwaitingApproval
                 - Running
                 - Succeeded
                 - Failed
@@ -168,6 +222,9 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: runbook names are at most 63 characters
+          rule: self.metadata.name.size() <= 63
     served: true
     storage: true
     subresources:

@@ -39,4 +39,6 @@ type Executor interface {
 
 	// Observe reports the current state of a started run.
 	Observe(ctx context.Context, run *tfv1.Run) (Observation, error)
+	// Cancel stops the run. Stopping a run that already ended is not an error.
+	Cancel(ctx context.Context, run *tfv1.Run) error
 }

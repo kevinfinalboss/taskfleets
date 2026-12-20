@@ -53,16 +53,61 @@ spec:
           metadata:
             type: object
           spec:
-            description: RunSpec is one execution of a runbook. It cannot change after
-              creation.
+            description: |-
+              RunSpec is one execution of a runbook. What to run cannot change after
+              creation; only the approval decision and a cancel request can be added, once.
             properties:
+              approval:
+                description: Approval is the decision on a run whose runbook needs
+                  approval.
+                properties:
+                  approved:
+                    description: Approved is true to let the run start, false to reject
+                      it.
+                    type: boolean
+                  at:
+                    description: At is when.
+                    format: date-time
+                    type: string
+                  by:
+                    description: By is who decided.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  comment:
+                    description: Comment explains the decision.
+                    maxLength: 1000
+                    type: string
+                required:
+                - approved
+                - at
+                - by
+                type: object
+              cancel:
+                description: Cancel asks to stop the run.
+                properties:
+                  at:
+                    description: At is when.
+                    format: date-time
+                    type: string
+                  by:
+                    description: By is who cancelled it.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - at
+                - by
+                type: object
               params:
                 additionalProperties:
                   type: string
                 description: Params are the values of the runbook's parameters.
+                maxProperties: 64
                 type: object
               requestedBy:
                 description: RequestedBy records who started the run.
+                maxLength: 253
                 type: string
               runbookRef:
                 description: RunbookRef is the name of the runbook to run, in the
@@ -74,7 +119,15 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: a run cannot change; start a new one
-              rule: self == oldSelf
+              rule: self.runbookRef == oldSelf.runbookRef && has(self.params) == has(oldSelf.params)
+                && (!has(self.params) || self.params == oldSelf.params) && has(self.requestedBy)
+                == has(oldSelf.requestedBy) && (!has(self.requestedBy) || self.requestedBy
+                == oldSelf.requestedBy)
+            - message: the approval decision is final
+              rule: '!has(oldSelf.approval) || (has(self.approval) && self.approval
+                == oldSelf.approval)'
+            - message: the run is already cancelled
+              rule: '!has(oldSelf.cancel) || (has(self.cancel) && self.cancel == oldSelf.cancel)'
           status:
             description: RunStatus defines the observed state of Run.
             properties:
@@ -96,6 +149,7 @@ spec:
                 description: Phase of the run.
                 enum:
                 - Pending
+                - AwaitingApproval
                 - Running
                 - Succeeded
                 - Failed

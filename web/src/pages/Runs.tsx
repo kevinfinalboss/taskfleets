@@ -4,7 +4,7 @@ import { api } from '../api';
 import { RunTable } from '../components/RunTable';
 import { Empty, ErrorNote, Loading, PageHeader } from '../components/ui';
 
-const phases = ['', 'Running', 'Succeeded', 'Failed'] as const;
+const phases = ['', 'AwaitingApproval', 'Running', 'Succeeded', 'Failed'] as const;
 
 export function Runs() {
   const [search, setSearch] = useSearchParams();
@@ -31,7 +31,7 @@ export function Runs() {
                   : 'text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-ink-50'
               }`}
             >
-              {p || 'All'}
+              {p === 'AwaitingApproval' ? 'Needs approval' : p || 'All'}
             </button>
           ))}
         </div>
@@ -39,7 +39,7 @@ export function Runs() {
       {runs.isPending && <Loading />}
       {runs.error && <ErrorNote error={runs.error} />}
       {runs.data && runs.data.length === 0 && (
-        <Empty title={phase ? `No ${phase.toLowerCase()} runs` : 'No runs yet'}>
+        <Empty title={phase === 'AwaitingApproval' ? 'Nothing waiting for approval' : phase ? `No ${phase.toLowerCase()} runs` : 'No runs yet'}>
           {phase ? 'Runs show up here as they reach this status.' : 'Open a runbook and run it to see it here.'}
         </Empty>
       )}

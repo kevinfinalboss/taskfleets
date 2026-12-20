@@ -124,6 +124,13 @@ func (e *JobExecutor) Start(ctx context.Context, run *tfv1.Run, runbook *tfv1.Ru
 }
 
 // Observe reads the Job and its pod.
+// Cancel deletes the run's Job; its pod gets the usual grace period to stop.
+func (e *JobExecutor) Cancel(ctx context.Context, run *tfv1.Run) error {
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: JobName(run.Name), Namespace: run.Namespace}}
+	err := e.Client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))
+	return client.IgnoreNotFound(err)
+}
+
 func (e *JobExecutor) Observe(ctx context.Context, run *tfv1.Run) (Observation, error) {
 	var job batchv1.Job
 	key := client.ObjectKey{Namespace: run.Namespace, Name: run.Status.JobName}

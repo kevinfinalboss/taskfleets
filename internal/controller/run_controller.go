@@ -22,9 +22,11 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -34,6 +36,11 @@ import (
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
 	"github.com/kevinfinalboss/taskfleets/internal/params"
 )
+
+// Notifier tells people about runs; *notify.Notifier is the real one.
+type Notifier interface {
+	Notify(runbook *tfv1.Runbook, run *tfv1.Run)
+}
 
 // RunReconciler drives each Run from creation to a final phase.
 type RunReconciler struct {
@@ -47,14 +54,22 @@ type RunReconciler struct {
 
 	// Now is the clock; tests replace it.
 	Now func() time.Time
+
+	// Recorder writes Kubernetes Events on runs, the audit trail that
+	// `kubectl describe run` shows. Optional.
+	Recorder events.EventRecorder
+
+	// Notifier sends messages for runbooks that ask for them. Optional.
+	Notifier Notifier
 }
 
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runs,verbs=get;list;watch;update;patch;delete
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runbooks,verbs=get;list;watch
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runbooks/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile moves a run one step forward.
 func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -89,24 +104,17 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	if run.Status.JobName == "" {
-		resolved, err := params.Resolve(runbook.Spec.Params, run.Spec.Params)
-		if err != nil {
-			return ctrl.Result{}, r.finish(ctx, &run, &runbook, tfv1.ReasonInvalidParams, err.Error())
-		}
-		name, err := r.Executor.Start(ctx, &run, &runbook, params.Env(resolved))
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		run.Status.JobName = name
-		run.Status.Phase = tfv1.RunPending
-		run.Status.Message = "waiting for the pod to start"
-		if err := r.Status().Update(ctx, &run); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("run started", "runbook", runbook.Name, "job", name)
-		return ctrl.Result{RequeueAfter: r.PollInterval}, r.recordLastRun(ctx, &runbook, &run)
+		return r.start(ctx, &run, &runbook)
 	}
 
+	if c := run.Spec.Cancel; c != nil {
+		if err := r.Executor.Cancel(ctx, &run); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.finish(ctx, &run, &runbook, tfv1.ReasonCancelled, "cancelled by "+c.By)
+	}
+
+	before := run.Status.Phase
 	obs, err := r.Executor.Observe(ctx, &run)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -114,6 +122,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if changed := apply(&run.Status, obs); changed {
 		if err := r.Status().Update(ctx, &run); err != nil {
 			return ctrl.Result{}, err
+		}
+		if run.Status.Phase != before {
+			r.transitioned(&run, &runbook)
 		}
 		if err := r.recordLastRun(ctx, &runbook, &run); err != nil {
 			return ctrl.Result{}, err
@@ -124,6 +135,106 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, r.prune(ctx, &runbook)
 	}
 	return ctrl.Result{RequeueAfter: r.PollInterval}, nil
+}
+
+// start runs the checks that come before a run starts: its params, a cancel
+// request, and the approval the runbook may need. Then it starts it.
+func (r *RunReconciler) start(ctx context.Context, run *tfv1.Run, runbook *tfv1.Runbook) (ctrl.Result, error) {
+	resolved, err := params.Resolve(runbook.Spec.Params, run.Spec.Params)
+	if err != nil {
+		return ctrl.Result{}, r.finish(ctx, run, runbook, tfv1.ReasonInvalidParams, err.Error())
+	}
+	if c := run.Spec.Cancel; c != nil {
+		return ctrl.Result{}, r.finish(ctx, run, runbook, tfv1.ReasonCancelled, "cancelled by "+c.By+" before it started")
+	}
+
+	if policy := runbook.Spec.Approval; policy != nil && policy.Required {
+		d := run.Spec.Approval
+		switch {
+		case d == nil:
+			if run.Status.Phase == tfv1.RunAwaitingApproval {
+				// a change to the run, such as a decision, wakes us up
+				return ctrl.Result{}, nil
+			}
+			run.Status.Phase = tfv1.RunAwaitingApproval
+			run.Status.Message = "waiting for someone to approve or reject it"
+			if err := r.Status().Update(ctx, run); err != nil {
+				return ctrl.Result{}, err
+			}
+			r.transitioned(run, runbook)
+			return ctrl.Result{}, r.recordLastRun(ctx, runbook, run)
+		case !d.Approved:
+			r.decided(run, d)
+			msg := "rejected by " + d.By
+			if d.Comment != "" {
+				msg += ": " + d.Comment
+			}
+			return ctrl.Result{}, r.finish(ctx, run, runbook, tfv1.ReasonRejected, msg)
+		default:
+			r.decided(run, d)
+		}
+	}
+
+	name, err := r.Executor.Start(ctx, run, runbook, params.Env(resolved))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	run.Status.JobName = name
+	run.Status.Phase = tfv1.RunPending
+	run.Status.Message = "waiting for the pod to start"
+	if err := r.Status().Update(ctx, run); err != nil {
+		return ctrl.Result{}, err
+	}
+	r.event(run, corev1.EventTypeNormal, "Started", "Start", "started job %s", name)
+	logf.FromContext(ctx).Info("run started", "runbook", runbook.Name, "job", name)
+	return ctrl.Result{RequeueAfter: r.PollInterval}, r.recordLastRun(ctx, runbook, run)
+}
+
+// decided records the approval decision, once: a decided run leaves the
+// AwaitingApproval phase in the same reconcile.
+func (r *RunReconciler) decided(run *tfv1.Run, d *tfv1.Decision) {
+	if run.Status.Phase != tfv1.RunAwaitingApproval {
+		return
+	}
+	waited := d.At.Sub(run.CreationTimestamp.Time).Seconds()
+	approvalWait.WithLabelValues(run.Namespace, run.Spec.RunbookRef, boolLabel(d.Approved)).Observe(max(waited, 0))
+	if d.Approved {
+		r.event(run, corev1.EventTypeNormal, "Approved", "Approve", "approved by %s", d.By)
+	} else {
+		r.event(run, corev1.EventTypeWarning, "Rejected", "Reject", "rejected by %s", d.By)
+	}
+}
+
+// transitioned reacts to a run reaching a new phase: an event, metrics and
+// notifications.
+func (r *RunReconciler) transitioned(run *tfv1.Run, runbook *tfv1.Runbook) {
+	switch run.Status.Phase {
+	case tfv1.RunAwaitingApproval:
+		r.event(run, corev1.EventTypeNormal, "AwaitingApproval", "Hold", "%s", run.Status.Message)
+	case tfv1.RunSucceeded:
+		r.event(run, corev1.EventTypeNormal, "Succeeded", "Finish", "%s", run.Status.Message)
+	case tfv1.RunFailed:
+		r.event(run, corev1.EventTypeWarning, "Failed", "Finish", "%s: %s", run.Status.Reason, run.Status.Message)
+	}
+	if run.Status.Phase.Finished() {
+		recordFinished(run)
+	}
+	if r.Notifier != nil && runbook != nil {
+		r.Notifier.Notify(runbook, run)
+	}
+}
+
+func (r *RunReconciler) event(run *tfv1.Run, kind, reason, action, note string, args ...any) {
+	if r.Recorder != nil {
+		r.Recorder.Eventf(run, nil, kind, reason, action, note, args...)
+	}
+}
+
+func boolLabel(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
 }
 
 // adopt labels the run with its runbook and makes the runbook its owner, so
@@ -179,7 +290,8 @@ func equalTime(a, b *metav1.Time) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && a.Equal(b))
 }
 
-// finish fails a run before it started, for problems found up front.
+// finish fails a run without waiting for its pod: problems found up front,
+// rejections and cancellations.
 func (r *RunReconciler) finish(ctx context.Context, run *tfv1.Run, runbook *tfv1.Runbook, reason, message string) error {
 	now := metav1.NewTime(r.Now())
 	run.Status.Phase = tfv1.RunFailed
@@ -189,7 +301,8 @@ func (r *RunReconciler) finish(ctx context.Context, run *tfv1.Run, runbook *tfv1
 	if err := r.Status().Update(ctx, run); err != nil {
 		return err
 	}
-	logf.FromContext(ctx).Info("run rejected", "reason", reason, "message", message)
+	logf.FromContext(ctx).Info("run ended early", "reason", reason, "message", message)
+	r.transitioned(run, runbook)
 	if runbook == nil {
 		return nil
 	}

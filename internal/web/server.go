@@ -19,11 +19,13 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	tfv1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
+	"github.com/kevinfinalboss/taskfleets/internal/config"
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
 	"github.com/kevinfinalboss/taskfleets/internal/params"
 )
 
 // +kubebuilder:rbac:groups=taskfleets.com,resources=runs,verbs=create
+// +kubebuilder:rbac:groups=taskfleets.com,resources=schedules,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
 
 //go:embed all:dist
@@ -54,6 +56,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/runs/{ns}/{name}", s.authed(s.getRun))
 	mux.Handle("POST /api/runs/{ns}/{name}/rerun", s.authed(s.rerun))
 	mux.Handle("GET /api/runs/{ns}/{name}/logs", s.authed(s.streamLogs))
+	mux.Handle("POST /api/runs/{ns}/{name}/approve", s.authed(s.decide(true)))
+	mux.Handle("POST /api/runs/{ns}/{name}/reject", s.authed(s.decide(false)))
+	mux.Handle("POST /api/runs/{ns}/{name}/cancel", s.authed(s.cancel))
+	mux.Handle("GET /api/approvals", s.authed(s.listApprovals))
+	mux.Handle("GET /api/schedules", s.authed(s.listSchedules))
+	mux.Handle("POST /api/schedules/{ns}/{name}/suspend", s.authed(s.suspend(true)))
+	mux.Handle("POST /api/schedules/{ns}/{name}/resume", s.authed(s.suspend(false)))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "no such API endpoint")
 	})
@@ -88,17 +97,18 @@ func (s *Server) NeedLeaderElection() bool { return false }
 // ---------- session ----------
 
 type meResponse struct {
-	User string `json:"user"`
-	Demo bool   `json:"demo"`
+	User string      `json:"user"`
+	Role config.Role `json:"role"`
+	Demo bool        `json:"demo"`
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	user := s.Auth.User(r)
-	if user == "" {
+	user, ok := s.Auth.User(r)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "log in to continue")
 		return
 	}
-	writeJSON(w, http.StatusOK, meResponse{User: user, Demo: s.Auth.Demo})
+	writeJSON(w, http.StatusOK, meResponse{User: user.Name, Role: user.Role, Demo: s.Auth.Demo})
 }
 
 type loginRequest struct {
@@ -112,17 +122,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Auth.Demo {
-		writeJSON(w, http.StatusOK, meResponse{User: visitor, Demo: true})
+		writeJSON(w, http.StatusOK, meResponse{User: visitor, Role: config.RoleAdmin, Demo: true})
 		return
 	}
-	if !s.Auth.Check(req.Username, req.Password) {
+	user, ok := s.Auth.Check(req.Username, req.Password)
+	if !ok {
+		audit(r, "login", "", "denied", "username", req.Username)
 		// slows down password guessing
 		time.Sleep(500 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "wrong username or password")
 		return
 	}
-	s.Auth.Issue(w, r, req.Username)
-	writeJSON(w, http.StatusOK, meResponse{User: req.Username})
+	s.Auth.Issue(w, r, user.Name)
+	audit(r, "login", "", "ok", "user", user.Name)
+	writeJSON(w, http.StatusOK, meResponse{User: user.Name, Role: user.Role})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -134,8 +147,8 @@ type userKey struct{}
 
 func (s *Server) authed(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user := s.Auth.User(r)
-		if user == "" {
+		user, ok := s.Auth.User(r)
+		if !ok {
 			writeError(w, http.StatusUnauthorized, "log in to continue")
 			return
 		}
@@ -143,8 +156,8 @@ func (s *Server) authed(h http.HandlerFunc) http.Handler {
 	})
 }
 
-func userOf(r *http.Request) string {
-	u, _ := r.Context().Value(userKey{}).(string)
+func userOf(r *http.Request) config.User {
+	u, _ := r.Context().Value(userKey{}).(config.User)
 	return u
 }
 
@@ -172,6 +185,11 @@ type RunbookDetail struct {
 	TimeoutSeconds     int64        `json:"timeoutSeconds"`
 	HistoryLimit       int32        `json:"historyLimit"`
 	Runs               []RunSummary `json:"runs"`
+
+	Approval  *tfv1.ApprovalPolicy `json:"approval,omitempty"`
+	Notify    []tfv1.Notification  `json:"notify"`
+	Schedules []ScheduleSummary    `json:"schedules"`
+	CanRun    bool                 `json:"canRun"`
 }
 
 func summarize(rb *tfv1.Runbook) RunbookSummary {
@@ -217,7 +235,21 @@ func (s *Server) getRunbook(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, err)
 		return
 	}
+	schedules, err := s.schedules(r, client.InNamespace(rb.Namespace))
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	schedules = slices.DeleteFunc(schedules, func(sc ScheduleSummary) bool { return sc.Runbook != rb.Name })
+	notifyRules := rb.Spec.Notify
+	if notifyRules == nil {
+		notifyRules = []tfv1.Notification{}
+	}
 	detail := RunbookDetail{
+		Approval:           rb.Spec.Approval,
+		Notify:             notifyRules,
+		Schedules:          schedules,
+		CanRun:             userOf(r).Role.CanRun(),
 		RunbookSummary:     summarize(rb),
 		Params:             rb.Spec.Params,
 		Command:            rb.Spec.Command,
@@ -260,6 +292,10 @@ type startResponse struct {
 }
 
 func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
+	if !userOf(r).Role.CanRun() {
+		writeError(w, http.StatusForbidden, "your role can see runbooks but not run them")
+		return
+	}
 	rb, ok := s.runbook(w, r)
 	if !ok {
 		return
@@ -287,13 +323,13 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, rb *tfv1.Runbook
 				executor.LabelManagedBy: executor.ManagedBy,
 			},
 		},
-		Spec: tfv1.RunSpec{RunbookRef: rb.Name, Params: values, RequestedBy: userOf(r)},
+		Spec: tfv1.RunSpec{RunbookRef: rb.Name, Params: values, RequestedBy: userOf(r).Name},
 	}
 	if err := s.Client.Create(r.Context(), run); err != nil {
 		writeInternal(w, r, err)
 		return
 	}
-	logf.FromContext(r.Context()).Info("run requested", "run", run.Name, "namespace", run.Namespace, "user", userOf(r))
+	audit(r, "run", run.Namespace+"/"+run.Name, "ok", "runbook", rb.Name)
 	writeJSON(w, http.StatusCreated, startResponse{Namespace: run.Namespace, Name: run.Name})
 }
 
@@ -319,6 +355,13 @@ type RunDetail struct {
 	Message  string            `json:"message,omitempty"`
 	ExitCode *int32            `json:"exitCode,omitempty"`
 	PodName  string            `json:"podName,omitempty"`
+
+	Approval         *tfv1.Decision      `json:"approval,omitempty"`
+	Cancel           *tfv1.CancelRequest `json:"cancel,omitempty"`
+	RequiresApproval bool                `json:"requiresApproval"`
+	CanApprove       bool                `json:"canApprove"`
+	CanCancel        bool                `json:"canCancel"`
+	CanRerun         bool                `json:"canRerun"`
 }
 
 func summarizeRun(run *tfv1.Run) RunSummary {
@@ -403,16 +446,32 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		p = map[string]string{}
 	}
+	rb, err := s.runbookOf(r, run)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	user := userOf(r)
 	writeJSON(w, http.StatusOK, RunDetail{
-		RunSummary: summarizeRun(run),
-		Params:     p,
-		Message:    run.Status.Message,
-		ExitCode:   run.Status.ExitCode,
-		PodName:    run.Status.PodName,
+		RunSummary:       summarizeRun(run),
+		Params:           p,
+		Message:          run.Status.Message,
+		ExitCode:         run.Status.ExitCode,
+		PodName:          run.Status.PodName,
+		Approval:         run.Spec.Approval,
+		Cancel:           run.Spec.Cancel,
+		RequiresApproval: rb != nil && rb.Spec.Approval != nil && rb.Spec.Approval.Required,
+		CanApprove:       s.canApprove(user, run, rb) == nil,
+		CanCancel:        s.canCancel(user, run) == nil,
+		CanRerun:         user.Role.CanRun() && rb != nil,
 	})
 }
 
 func (s *Server) rerun(w http.ResponseWriter, r *http.Request) {
+	if !userOf(r).Role.CanRun() {
+		writeError(w, http.StatusForbidden, "your role can see runs but not start them")
+		return
+	}
 	run, ok := s.run(w, r)
 	if !ok {
 		return

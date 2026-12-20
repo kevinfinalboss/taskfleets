@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, History, LogOut, Moon, Sun } from 'lucide-react';
+import { BookOpen, CalendarClock, Hand, History, LogOut, Moon, Sun } from 'lucide-react';
 import { Navigate, NavLink, Outlet, useLocation } from 'react-router';
 import { api, ApiError } from '../api';
 import { SessionContext } from '../session';
@@ -19,6 +19,8 @@ function Logo() {
 const nav = [
   { to: '/', label: 'Runbooks', icon: BookOpen, end: true },
   { to: '/runs', label: 'Runs', icon: History, end: false },
+  { to: '/approvals', label: 'Approvals', icon: Hand, end: false },
+  { to: '/schedules', label: 'Schedules', icon: CalendarClock, end: false },
 ];
 
 export function Layout() {
@@ -26,6 +28,13 @@ export function Layout() {
   const qc = useQueryClient();
   const { theme, toggle } = useTheme();
   const me = useQuery({ queryKey: ['me'], queryFn: api.me, retry: false, staleTime: 60_000 });
+  const approvals = useQuery({
+    queryKey: ['approvals'],
+    queryFn: api.approvals,
+    enabled: me.isSuccess,
+    refetchInterval: 10_000,
+  });
+  const waiting = approvals.data?.filter((a) => a.canApprove).length ?? 0;
   const logout = useMutation({
     mutationFn: api.logout,
     onSuccess: () => qc.clear(),
@@ -68,13 +77,20 @@ export function Layout() {
                 }
               >
                 <Icon className="size-4" aria-hidden />
-                {label}
+                <span className={to === '/approvals' || to === '/schedules' ? 'hidden sm:inline' : ''}>{label}</span>
+                {to === '/approvals' && waiting > 0 && (
+                  <span className="ml-auto rounded-full bg-amber-500 px-1.5 text-[11px] leading-[18px] font-semibold text-white tabular-nums dark:text-ink-950">
+                    {waiting}
+                    <span className="sr-only"> waiting for you</span>
+                  </span>
+                )}
               </NavLink>
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-1 md:mt-auto md:ml-0 md:border-t md:border-ink-100 md:pt-4 dark:md:border-ink-800">
             <span className="hidden truncate px-2 text-sm text-ink-500 md:block md:flex-1 dark:text-ink-400" title="Signed in as">
               {me.data.user}
+              <span className="block text-xs text-ink-400 dark:text-ink-500">{me.data.role}</span>
             </span>
             <button
               type="button"

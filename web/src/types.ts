@@ -1,6 +1,8 @@
 // Mirrors the JSON of internal/web.
 
-export type Phase = 'Pending' | 'Running' | 'Succeeded' | 'Failed';
+export type Phase = 'Pending' | 'AwaitingApproval' | 'Running' | 'Succeeded' | 'Failed';
+
+export type Role = 'viewer' | 'operator' | 'admin';
 
 export type ParamType = 'string' | 'number' | 'boolean' | 'choice';
 
@@ -16,6 +18,7 @@ export interface Param {
 
 export interface Me {
   user: string;
+  role: Role;
   demo: boolean;
 }
 
@@ -50,6 +53,39 @@ export interface RunbookDetail extends RunbookSummary {
   timeoutSeconds: number;
   historyLimit: number;
   runs: RunSummary[];
+  approval?: { required: boolean; approvers?: string[] };
+  notify: { channel: string; on: string[] }[];
+  schedules: ScheduleSummary[];
+  canRun: boolean;
+}
+
+export interface Decision {
+  approved: boolean;
+  by: string;
+  at: string;
+  comment?: string;
+}
+
+export interface Approval extends RunSummary {
+  params: Record<string, string>;
+  canApprove: boolean;
+  why?: string;
+}
+
+export interface ScheduleSummary {
+  namespace: string;
+  name: string;
+  runbook: string;
+  cron: string;
+  timeZone: string;
+  params: Record<string, string>;
+  suspended: boolean;
+  concurrencyPolicy: string;
+  lastScheduleTime?: string;
+  nextScheduleTime?: string;
+  lastRunName?: string;
+  message?: string;
+  canManage: boolean;
 }
 
 export interface RunDetail extends RunSummary {
@@ -57,6 +93,12 @@ export interface RunDetail extends RunSummary {
   message?: string;
   exitCode?: number;
   podName?: string;
+  approval?: Decision;
+  cancel?: { by: string; at: string };
+  requiresApproval: boolean;
+  canApprove: boolean;
+  canCancel: boolean;
+  canRerun: boolean;
 }
 
 export const finished = (p: Phase) => p === 'Succeeded' || p === 'Failed';

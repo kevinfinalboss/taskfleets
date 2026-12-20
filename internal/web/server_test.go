@@ -46,7 +46,7 @@ func newHarness(t *testing.T, demo bool, objs ...client.Object) *harness {
 	_ = clientgoscheme.AddToScheme(s)
 	_ = tfv1.AddToScheme(s)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
-	auth, err := NewAuth("admin", "s3cret", []byte("test-key"), demo)
+	auth, err := NewAuth(testUsers, "admin", "s3cret", []byte("test-key"), demo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +83,15 @@ func (h *harness) do(method, path, body string, headers ...string) (*http.Respon
 	return res, string(b)
 }
 
-func (h *harness) login() {
+func (h *harness) login() { h.loginAs("admin", "s3cret") }
+
+func (h *harness) loginAs(user, password string) {
 	h.t.Helper()
-	res, body := h.do("POST", "/api/login", `{"username":"admin","password":"s3cret"}`)
+	h.jar = nil
+	b, _ := json.Marshal(loginRequest{Username: user, Password: password})
+	res, body := h.do("POST", "/api/login", string(b))
 	if res.StatusCode != 200 {
-		h.t.Fatalf("login: %d %s", res.StatusCode, body)
+		h.t.Fatalf("login as %s: %d %s", user, res.StatusCode, body)
 	}
 }
 
@@ -154,22 +158,22 @@ func TestTamperedCookieIsRejected(t *testing.T) {
 }
 
 func TestExpiredSessionIsRejected(t *testing.T) {
-	auth, _ := NewAuth("admin", "pw", []byte("k"), false)
+	auth, _ := NewAuth(nil, "admin", "pw", []byte("k"), false)
 	rec := httptest.NewRecorder()
 	auth.Issue(rec, httptest.NewRequest("GET", "/", nil), "admin")
 	req := httptest.NewRequest("GET", "/", nil)
 	req.AddCookie(rec.Result().Cookies()[0])
-	if auth.User(req) != "admin" {
+	if u, _ := auth.User(req); u.Name != "admin" {
 		t.Fatal("fresh session must be valid")
 	}
 	auth.now = func() time.Time { return time.Now().Add(13 * time.Hour) }
-	if auth.User(req) != "" {
+	if _, ok := auth.User(req); ok {
 		t.Error("session older than 12h must be rejected")
 	}
 }
 
 func TestNoPasswordWithoutDemoRefusesToStart(t *testing.T) {
-	if _, err := NewAuth("admin", "", nil, false); err == nil {
+	if _, err := NewAuth(nil, "admin", "", nil, false); err == nil {
 		t.Error("the UI must not start without a password")
 	}
 }

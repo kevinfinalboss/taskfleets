@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, RotateCcw } from 'lucide-react';
+import { ArrowLeft, Ban, RotateCcw } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api } from '../api';
 import { absolute, duration, relative } from '../format';
+import { Decide } from '../components/Decide';
 import { LogView } from '../components/LogView';
 import { PhaseBadge } from '../components/PhaseBadge';
 import { Button, ErrorNote, Loading, PageHeader } from '../components/ui';
@@ -25,6 +26,14 @@ export function RunDetail() {
     },
   });
 
+  const cancel = useMutation({
+    mutationFn: () => api.cancel(ns, name),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['run', ns, name] });
+      qc.invalidateQueries({ queryKey: ['approvals'] });
+    },
+  });
+
   const back = (
     <Link to="/runs" className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-ink-50">
       <ArrowLeft className="size-4" aria-hidden /> Runs
@@ -40,16 +49,27 @@ export function RunDetail() {
   return (
     <>
       <PageHeader title={<span className="font-mono text-xl">{r.name}</span>} back={back}>
-        {done && (
+        {r.canCancel && (
+          <Button
+            onClick={() => {
+              if (confirm(r.phase === 'Running' ? 'Stop this run? Its pod will be deleted.' : 'Cancel this run?')) cancel.mutate();
+            }}
+            disabled={cancel.isPending}
+          >
+            <Ban className="size-4" aria-hidden />
+            {r.phase === 'Running' ? 'Stop' : 'Cancel'}
+          </Button>
+        )}
+        {done && r.canRerun && (
           <Button onClick={() => rerun.mutate()} disabled={rerun.isPending}>
             <RotateCcw className="size-4" aria-hidden />
             Run again
           </Button>
         )}
       </PageHeader>
-      {rerun.error && (
+      {(rerun.error || cancel.error) && (
         <div className="mb-6">
-          <ErrorNote error={rerun.error} />
+          <ErrorNote error={rerun.error ?? cancel.error} />
         </div>
       )}
 
@@ -83,7 +103,44 @@ export function RunDetail() {
         </div>
       </dl>
 
-      {r.phase === 'Failed' && r.message && (
+      {r.cancel && (
+        <p className="mb-6 rounded-lg border border-ink-200 bg-ink-50 px-4 py-3 text-sm text-ink-700 dark:border-ink-800 dark:bg-ink-900 dark:text-ink-200">
+          <span className="font-medium">{r.cancel.by}</span> cancelled it <span title={absolute(r.cancel.at)}>{relative(r.cancel.at)}</span>
+          {!done && ', stopping…'}
+        </p>
+      )}
+
+      {r.approval && (
+        <div
+          className={`mb-6 rounded-lg border px-4 py-3 text-sm ${
+            r.approval.approved
+              ? 'border-emerald-500/30 bg-emerald-500/8 text-emerald-800 dark:text-emerald-300'
+              : 'border-rose-500/30 bg-rose-500/8 text-rose-700 dark:text-rose-300'
+          }`}
+        >
+          <span className="font-medium">{r.approval.by}</span> {r.approval.approved ? 'approved' : 'rejected'} it{' '}
+          <span title={absolute(r.approval.at)}>{relative(r.approval.at)}</span>
+          {r.approval.comment && <q className="mt-1 block italic">{r.approval.comment}</q>}
+        </div>
+      )}
+
+      {r.phase === 'AwaitingApproval' && (
+        <section aria-labelledby="decide-heading" className="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/6 p-5">
+          <h2 id="decide-heading" className="font-semibold text-ink-900 dark:text-ink-50">
+            This run needs approval
+          </h2>
+          {r.canApprove ? (
+            <>
+              <p className="mt-1 mb-4 text-sm text-ink-600 dark:text-ink-300">Check the parameters below, then decide.</p>
+              <Decide ns={r.namespace} name={r.name} />
+            </>
+          ) : (
+            <p className="mt-1 text-sm text-ink-600 dark:text-ink-300">It starts once an approver says yes.</p>
+          )}
+        </section>
+      )}
+
+      {r.phase === 'Failed' && r.message && r.reason !== 'Rejected' && r.reason !== 'Cancelled' && (
         <p className="mb-6 rounded-lg border border-rose-500/30 bg-rose-500/8 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
           {r.message}
         </p>
@@ -103,7 +160,7 @@ export function RunDetail() {
         </div>
       )}
 
-      {r.reason === 'InvalidParams' || r.reason === 'RunbookNotFound' ? null : (
+      {r.phase === 'AwaitingApproval' || (!r.startTime && done) ? null : (
         <LogView url={api.logsUrl(r.namespace, r.name)} live={!done} />
       )}
     </>

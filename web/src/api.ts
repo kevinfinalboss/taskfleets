@@ -1,4 +1,4 @@
-import type { Me, RunbookDetail, RunbookSummary, RunDetail, RunSummary } from './types';
+import type { Approval, Me, ScheduleSummary, RunbookDetail, RunbookSummary, RunDetail, RunSummary } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -39,5 +39,14 @@ export const api = {
   run: (ns: string, name: string) => request<RunDetail>('GET', `/api/runs/${enc(ns)}/${enc(name)}`),
   rerun: (ns: string, name: string) =>
     request<{ namespace: string; name: string }>('POST', `/api/runs/${enc(ns)}/${enc(name)}/rerun`, {}),
+  approve: (ns: string, name: string, comment: string) =>
+    request<void>('POST', `/api/runs/${enc(ns)}/${enc(name)}/approve`, { comment }),
+  reject: (ns: string, name: string, comment: string) =>
+    request<void>('POST', `/api/runs/${enc(ns)}/${enc(name)}/reject`, { comment }),
+  cancel: (ns: string, name: string) => request<void>('POST', `/api/runs/${enc(ns)}/${enc(name)}/cancel`, {}),
+  approvals: () => request<Approval[]>('GET', '/api/approvals'),
+  schedules: () => request<ScheduleSummary[]>('GET', '/api/schedules'),
+  setSuspended: (ns: string, name: string, suspend: boolean) =>
+    request<void>('POST', `/api/schedules/${enc(ns)}/${enc(name)}/${suspend ? 'suspend' : 'resume'}`, {}),
   logsUrl: (ns: string, name: string) => `/api/runs/${enc(ns)}/${enc(name)}/logs`,
 };

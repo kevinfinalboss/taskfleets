@@ -22,14 +22,15 @@ import (
 )
 
 // RunPhase is where a run is in its life.
-// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed
+// +kubebuilder:validation:Enum=Pending;AwaitingApproval;Running;Succeeded;Failed
 type RunPhase string
 
 const (
-	RunPending   RunPhase = "Pending"
-	RunRunning   RunPhase = "Running"
-	RunSucceeded RunPhase = "Succeeded"
-	RunFailed    RunPhase = "Failed"
+	RunPending          RunPhase = "Pending"
+	RunAwaitingApproval RunPhase = "AwaitingApproval"
+	RunRunning          RunPhase = "Running"
+	RunSucceeded        RunPhase = "Succeeded"
+	RunFailed           RunPhase = "Failed"
 )
 
 // Finished reports whether the phase is final.
@@ -44,10 +45,15 @@ const (
 	ReasonTimeout         = "Timeout"
 	ReasonExitCode        = "ExitCode"
 	ReasonPodFailed       = "PodFailed"
+	ReasonRejected        = "Rejected"
+	ReasonCancelled       = "Cancelled"
 )
 
-// RunSpec is one execution of a runbook. It cannot change after creation.
-// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a run cannot change; start a new one"
+// RunSpec is one execution of a runbook. What to run cannot change after
+// creation; only the approval decision and a cancel request can be added, once.
+// +kubebuilder:validation:XValidation:rule="self.runbookRef == oldSelf.runbookRef && has(self.params) == has(oldSelf.params) && (!has(self.params) || self.params == oldSelf.params) && has(self.requestedBy) == has(oldSelf.requestedBy) && (!has(self.requestedBy) || self.requestedBy == oldSelf.requestedBy)",message="a run cannot change; start a new one"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.approval) || (has(self.approval) && self.approval == oldSelf.approval)",message="the approval decision is final"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.cancel) || (has(self.cancel) && self.cancel == oldSelf.cancel)",message="the run is already cancelled"
 type RunSpec struct {
 	// RunbookRef is the name of the runbook to run, in the same namespace.
 	// +kubebuilder:validation:MinLength=1
@@ -55,11 +61,51 @@ type RunSpec struct {
 
 	// Params are the values of the runbook's parameters.
 	// +optional
+	// +kubebuilder:validation:MaxProperties=64
 	Params map[string]string `json:"params,omitempty"`
 
 	// RequestedBy records who started the run.
 	// +optional
+	// +kubebuilder:validation:MaxLength=253
 	RequestedBy string `json:"requestedBy,omitempty"`
+
+	// Approval is the decision on a run whose runbook needs approval.
+	// +optional
+	Approval *Decision `json:"approval,omitempty"`
+
+	// Cancel asks to stop the run.
+	// +optional
+	Cancel *CancelRequest `json:"cancel,omitempty"`
+}
+
+// Decision approves or rejects a run.
+type Decision struct {
+	// Approved is true to let the run start, false to reject it.
+	Approved bool `json:"approved"`
+
+	// By is who decided.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	By string `json:"by"`
+
+	// At is when.
+	At metav1.Time `json:"at"`
+
+	// Comment explains the decision.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1000
+	Comment string `json:"comment,omitempty"`
+}
+
+// CancelRequest asks to stop a run.
+type CancelRequest struct {
+	// By is who cancelled it.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	By string `json:"by"`
+
+	// At is when.
+	At metav1.Time `json:"at"`
 }
 
 // RunStatus defines the observed state of Run.

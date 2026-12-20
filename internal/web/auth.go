@@ -7,10 +7,15 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/kevinfinalboss/taskfleets/internal/config"
 )
 
 const (
@@ -19,21 +24,35 @@ const (
 	visitor       = "visitor"
 )
 
-// Auth checks the single admin account and signs session cookies. In demo
-// mode there is no login: everyone is the visitor.
+// Auth checks logins against the configured users and signs session cookies.
+// In demo mode there is no login: everyone is the visitor, an admin.
 type Auth struct {
-	Username string
-	Password string
-	Demo     bool
-	key      []byte
-	now      func() time.Time
+	Demo bool
+
+	users     []config.User
+	adminName string
+	adminPass string
+	key       []byte
+	now       func() time.Time
 }
 
-// NewAuth builds the authenticator. Without a session key, a random one is
-// made, so sessions end when the process restarts.
-func NewAuth(username, password string, sessionKey []byte, demo bool) (*Auth, error) {
-	if !demo && password == "" {
-		return nil, errors.New("set an admin password (TASKFLEETS_ADMIN_PASSWORD) or run with --demo")
+// a hash to compare against when the user does not exist, so both cases take
+// the same time
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("taskfleets-no-such-user"), 12)
+
+// NewAuth builds the authenticator from the configured users, plus an admin
+// whose password comes from the environment, if set. Without a session key, a
+// random one is made, so sessions end when the process restarts.
+func NewAuth(users []config.User, adminName, adminPassword string, sessionKey []byte, demo bool) (*Auth, error) {
+	if !demo && len(users) == 0 && adminPassword == "" {
+		return nil, errors.New("add users to the config file, set TASKFLEETS_ADMIN_PASSWORD, or run with --demo")
+	}
+	if adminPassword != "" {
+		for _, u := range users {
+			if u.Name == adminName {
+				return nil, fmt.Errorf("user %q is both in the config file and set by TASKFLEETS_ADMIN_PASSWORD", adminName)
+			}
+		}
 	}
 	if len(sessionKey) == 0 {
 		sessionKey = make([]byte, 32)
@@ -41,14 +60,38 @@ func NewAuth(username, password string, sessionKey []byte, demo bool) (*Auth, er
 			return nil, err
 		}
 	}
-	return &Auth{Username: username, Password: password, Demo: demo, key: sessionKey, now: time.Now}, nil
+	return &Auth{Demo: demo, users: users, adminName: adminName, adminPass: adminPassword, key: sessionKey, now: time.Now}, nil
 }
 
-// Check reports whether the credentials are the admin's, in constant time.
-func (a *Auth) Check(username, password string) bool {
-	userOK := subtle.ConstantTimeCompare([]byte(username), []byte(a.Username)) == 1
-	passOK := subtle.ConstantTimeCompare([]byte(password), []byte(a.Password)) == 1
-	return userOK && passOK
+// Check returns the user if the credentials are right.
+func (a *Auth) Check(username, password string) (config.User, bool) {
+	if a.adminPass != "" && subtle.ConstantTimeCompare([]byte(username), []byte(a.adminName)) == 1 {
+		if subtle.ConstantTimeCompare([]byte(password), []byte(a.adminPass)) == 1 {
+			return config.User{Name: a.adminName, Role: config.RoleAdmin}, true
+		}
+		return config.User{}, false
+	}
+	u, found := a.lookup(username)
+	hash := dummyHash
+	if found {
+		hash = []byte(u.PasswordHash)
+	}
+	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil || !found {
+		return config.User{}, false
+	}
+	return u, true
+}
+
+func (a *Auth) lookup(name string) (config.User, bool) {
+	if a.adminPass != "" && name == a.adminName {
+		return config.User{Name: a.adminName, Role: config.RoleAdmin}, true
+	}
+	for _, u := range a.users {
+		if u.Name == name {
+			return u, true
+		}
+	}
+	return config.User{}, false
 }
 
 // Issue writes a signed session cookie for the user.
@@ -74,11 +117,21 @@ func (a *Auth) Clear(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// User returns who made the request, or "" when nobody is logged in.
-func (a *Auth) User(r *http.Request) string {
+// User returns who made the request; ok is false when nobody is logged in.
+// The role is read from the config at each request, so changes apply at once
+// and removed users are logged out.
+func (a *Auth) User(r *http.Request) (config.User, bool) {
 	if a.Demo {
-		return visitor
+		return config.User{Name: visitor, Role: config.RoleAdmin}, true
 	}
+	name := a.session(r)
+	if name == "" {
+		return config.User{}, false
+	}
+	return a.lookup(name)
+}
+
+func (a *Auth) session(r *http.Request) string {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return ""

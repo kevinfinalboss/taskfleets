@@ -1,0 +1,134 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: schedules.taskfleets.com
+spec:
+  group: taskfleets.com
+  names:
+    kind: Schedule
+    listKind: ScheduleList
+    plural: schedules
+    shortNames:
+    - sched
+    singular: schedule
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.runbookRef
+      name: Runbook
+      type: string
+    - jsonPath: .spec.cron
+      name: Cron
+      type: string
+    - jsonPath: .spec.suspend
+      name: Suspended
+      type: boolean
+    - jsonPath: .status.nextScheduleTime
+      name: Next
+      type: date
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Schedule runs a Runbook on a cron schedule.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ScheduleSpec runs a runbook on a cron schedule.
+            properties:
+              concurrencyPolicy:
+                default: Forbid
+                description: |-
+                  ConcurrencyPolicy says whether a run may start while the previous one
+                  is still going.
+                enum:
+                - Allow
+                - Forbid
+                type: string
+              cron:
+                description: |-
+                  Cron is a standard five-field cron expression, such as "0 3 * * *",
+                  or a shortcut such as "@hourly".
+                minLength: 1
+                type: string
+              params:
+                additionalProperties:
+                  type: string
+                description: Params are the values passed to each run.
+                maxProperties: 64
+                type: object
+              runbookRef:
+                description: RunbookRef is the runbook to run, in the same namespace.
+                minLength: 1
+                type: string
+              startingDeadlineSeconds:
+                default: 300
+                description: |-
+                  StartingDeadlineSeconds is how late a run may start, for example after
+                  taskfleets was down. Older missed runs are skipped.
+                format: int64
+                minimum: 1
+                type: integer
+              suspend:
+                description: Suspend pauses the schedule without deleting it.
+                type: boolean
+              timeZone:
+                description: TimeZone is an IANA name such as "America/Sao_Paulo".
+                  Defaults to UTC.
+                type: string
+            required:
+            - cron
+            - runbookRef
+            type: object
+          status:
+            description: ScheduleStatus is what the schedule did last and will do
+              next.
+            properties:
+              lastRunName:
+                description: LastRunName is the run it started last.
+                type: string
+              lastScheduleTime:
+                description: LastScheduleTime is when a run was last due.
+                format: date-time
+                type: string
+              message:
+                description: |-
+                  Message explains a problem, such as an invalid cron expression, or why
+                  the last run was skipped.
+                type: string
+              nextScheduleTime:
+                description: NextScheduleTime is when the next run is due.
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: schedule names are at most 63 characters
+          rule: self.metadata.name.size() <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}

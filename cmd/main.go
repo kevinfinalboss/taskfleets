@@ -17,11 +17,19 @@ limitations under the License.
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"os"
+	"strings"
 	"time"
+
+	// time zones for schedules, as the image has no tzdata
+	_ "time/tzdata"
+
+	"golang.org/x/term"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -40,8 +48,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	taskfleetsv1alpha1 "github.com/kevinfinalboss/taskfleets/api/v1alpha1"
+	"github.com/kevinfinalboss/taskfleets/internal/config"
 	"github.com/kevinfinalboss/taskfleets/internal/controller"
 	"github.com/kevinfinalboss/taskfleets/internal/executor"
+	"github.com/kevinfinalboss/taskfleets/internal/notify"
 	"github.com/kevinfinalboss/taskfleets/internal/web"
 	// +kubebuilder:scaffold:imports
 )
@@ -63,11 +73,17 @@ func init() {
 
 // nolint:gocyclo
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "hash-password" {
+		hashPassword()
+		return
+	}
+
 	var metricsAddr string
 	var runnerImage string
 	var demo bool
 	var webAddr string
 	var adminUser string
+	var configPath string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
 	var webhookPort int
@@ -99,6 +115,8 @@ func main() {
 		"Address the web UI and API listen on. Set to 0 to turn them off.")
 	flag.StringVar(&adminUser, "admin-username", "admin",
 		"Username of the admin account. Its password comes from TASKFLEETS_ADMIN_PASSWORD.")
+	flag.StringVar(&configPath, "config", "",
+		"Config file with users, roles and notification channels, usually mounted from a Secret.")
 	flag.BoolVar(&demo, "demo", false,
 		"Simulate runs instead of creating Jobs. Nothing is executed; meant for public demos.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
@@ -241,8 +259,20 @@ func main() {
 		logs = &web.PodLogs{Client: mgr.GetClient(), Clientset: clientset}
 	}
 
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		setupLog.Error(err, "Failed to load the config file")
+		os.Exit(1)
+	}
+	notifier := &notify.Notifier{
+		Channels:    cfg.Channels,
+		ExternalURL: cfg.ExternalURL,
+		Log:         ctrl.Log.WithName("notify"),
+	}
+	controller.RegisterMetrics(mgr.GetClient())
+
 	if webAddr != "0" {
-		auth, err := web.NewAuth(adminUser, os.Getenv("TASKFLEETS_ADMIN_PASSWORD"),
+		auth, err := web.NewAuth(cfg.Users, adminUser, os.Getenv("TASKFLEETS_ADMIN_PASSWORD"),
 			[]byte(os.Getenv("TASKFLEETS_SESSION_KEY")), demo)
 		if err != nil {
 			setupLog.Error(err, "Failed to set up the web UI")
@@ -258,8 +288,14 @@ func main() {
 		Scheme:       mgr.GetScheme(),
 		Executor:     exec,
 		PollInterval: pollInterval,
+		Recorder:     mgr.GetEventRecorder("taskfleets"),
+		Notifier:     notifier,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "run")
+		os.Exit(1)
+	}
+	if err := (&controller.ScheduleReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "schedule")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
@@ -278,4 +314,33 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+// hashPassword prints a bcrypt hash for the config file. It reads the
+// password without echo from a terminal, or a line from stdin.
+func hashPassword() {
+	var password string
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, "Password: ")
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		password = string(b)
+	} else {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			fmt.Fprintln(os.Stderr, "no password on stdin")
+			os.Exit(1)
+		}
+		password = strings.TrimRight(line, "\r\n")
+	}
+	hash, err := config.HashPassword(password)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println(hash)
 }
