@@ -63,7 +63,10 @@ type Channel struct {
 // GitHubApp identifies the GitHub App taskfleets acts as.
 type GitHubApp struct {
 	AppID      int64  `json:"appID"`
-	PrivateKey string `json:"privateKey"`
+	PrivateKey string `json:"privateKey,omitempty"`
+	// PrivateKeyFile reads the key from a file instead, such as a Secret
+	// mounted on its own.
+	PrivateKeyFile string `json:"privateKeyFile,omitempty"`
 }
 
 // Config is the whole file.
@@ -93,6 +96,16 @@ func Load(path string) (*Config, error) {
 	}
 	if err := yaml.UnmarshalStrict(b, c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if g := c.GitHub; g != nil && g.PrivateKeyFile != "" {
+		if g.PrivateKey != "" {
+			return nil, fmt.Errorf("%s: set github.privateKey or github.privateKeyFile, not both", path)
+		}
+		key, err := os.ReadFile(g.PrivateKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("%s: github.privateKeyFile: %w", path, err)
+		}
+		g.PrivateKey = string(key)
 	}
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -88,5 +90,21 @@ func TestGitHubAppIsChecked(t *testing.T) {
 	ok := &Config{GitHub: &GitHubApp{AppID: 1, PrivateKey: "-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----"}}
 	if err := ok.Validate(); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestGitHubKeyFromAFile(t *testing.T) {
+	dir := t.TempDir()
+	key := "-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----\n"
+	_ = os.WriteFile(filepath.Join(dir, "key.pem"), []byte(key), 0o600)
+	cfg := filepath.Join(dir, "config.yaml")
+	_ = os.WriteFile(cfg, []byte("github:\n  appID: 7\n  privateKeyFile: "+filepath.Join(dir, "key.pem")+"\n"), 0o600)
+	c, err := Load(cfg)
+	if err != nil || c.GitHub.PrivateKey != key {
+		t.Fatalf("Load = %v, %v", c, err)
+	}
+	_ = os.WriteFile(cfg, []byte("github:\n  appID: 7\n  privateKeyFile: "+filepath.Join(dir, "missing.pem")+"\n"), 0o600)
+	if _, err := Load(cfg); err == nil || !strings.Contains(err.Error(), "privateKeyFile") {
+		t.Errorf("missing file: %v", err)
 	}
 }

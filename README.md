@@ -214,6 +214,11 @@ github:
     -----END RSA PRIVATE KEY-----
 ```
 
+Or keep the key in its own Secret, mounted as a file, with
+`privateKeyFile: /etc/taskfleets-github/private-key.pem` instead of
+`privateKey`. An App that can only read still syncs private repositories;
+the UI then says it cannot open pull requests.
+
 taskfleets asks GitHub for a token scoped to the one repository it needs,
 for an hour at most. The key stays in the config secret; projects never hold
 credentials.

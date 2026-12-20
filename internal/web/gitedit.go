@@ -169,6 +169,9 @@ func writeGitError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, github.ErrNotFound):
 		writeError(w, http.StatusConflict, "the file is not in the repository any more; sync the project and try again")
+	case errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden:
+		writeError(w, http.StatusConflict, "the taskfleets GitHub App cannot write to this repository: "+
+			"give it Contents and Pull requests (read and write) and install it there")
 	case errors.As(err, &apiErr):
 		writeError(w, http.StatusBadGateway, apiErr.Error())
 	case strings.Contains(err.Error(), "not installed"):

@@ -230,3 +230,20 @@ func TestProjectsShowTheirGitState(t *testing.T) {
 		}
 	}
 }
+
+type readOnlyGitHub struct{ fakeGitHub }
+
+func (*readOnlyGitHub) CreateBranch(context.Context, github.Repo, string, string) error {
+	return &github.APIError{Status: 403, Message: "Resource not accessible by integration"}
+}
+
+func TestAReadOnlyAppSaysWhatItNeeds(t *testing.T) {
+	h, gh := gitWorld(t)
+	h.server.GitHub = &readOnlyGitHub{fakeGitHub: fakeGitHub{files: gh.files}}
+	h.loginAs("bob", "bob-password")
+	b, _ := json.Marshal(SaveRequest{YAML: strings.Replace(helloFile, "echo one", "echo two", 1)})
+	res, body := h.do("PUT", "/api/runbooks/ops/synced/source", string(b))
+	if res.StatusCode != 409 || !strings.Contains(body, "Pull requests (read and write)") {
+		t.Errorf("save = %d %s", res.StatusCode, body)
+	}
+}

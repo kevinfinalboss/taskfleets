@@ -19,7 +19,7 @@ spec:
       description: What to act on
       required: true
   script: |
-    echo "working on $TARGET"
+    echo "working on $TF_PARAM_TARGET"
 `;
 
 function Problems({ error }: { error: unknown }) {

@@ -12,5 +12,5 @@ spec:
       description: Who to greet
       default: world
   script: |
-    echo "hello, $WHO"
+    echo "hello, $TF_PARAM_WHO"
     echo "this runbook comes from examples/gitops in the taskfleets repository"
