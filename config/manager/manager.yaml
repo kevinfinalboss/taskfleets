@@ -59,13 +59,33 @@ spec:
           type: RuntimeDefault
       containers:
       - command:
-        - /manager
+        - /taskfleets
         args:
           - --leader-elect
           - --health-probe-bind-address=:8081
+          - --web-bind-address=:8080
+          - --config=/etc/taskfleets/config.yaml
         image: controller:latest
         name: manager
+        env:
+        # Users, roles and channels live in config.yaml of this Secret; the
+        # session key keeps logins valid across restarts.
+        - name: TASKFLEETS_SESSION_KEY
+          valueFrom:
+            secretKeyRef:
+              name: taskfleets-auth
+              key: session-key
+              optional: true
+        - name: TASKFLEETS_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: taskfleets-auth
+              key: admin-password
+              optional: true
         ports:
+        - containerPort: 8080
+          name: web
+          protocol: TCP
         - containerPort: 8081
           name: health
           protocol: TCP
@@ -96,7 +116,16 @@ spec:
           requests:
             cpu: 10m
             memory: 64Mi
-        volumeMounts: []
-      volumes: []
+        volumeMounts:
+        - name: auth
+          mountPath: /etc/taskfleets
+          readOnly: true
+      volumes:
+      - name: auth
+        secret:
+          secretName: taskfleets-auth
+          items:
+          - key: config.yaml
+            path: config.yaml
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10
