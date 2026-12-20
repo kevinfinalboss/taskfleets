@@ -83,6 +83,14 @@ spec:
               description:
                 description: Description of what the runbook does.
                 type: string
+              folder:
+                description: |-
+                  Folder places the runbook in the catalog, such as "database/backups".
+                  Slashes nest folders. It only organizes the UI: permissions come from
+                  the namespace, which the UI shows as the project.
+                maxLength: 128
+                pattern: ^[A-Za-z0-9][A-Za-z0-9 ._-]*(/[A-Za-z0-9][A-Za-z0-9 ._-]*)*$
+                type: string
               historyLimit:
                 default: 20
                 description: HistoryLimit is how many finished runs of this runbook

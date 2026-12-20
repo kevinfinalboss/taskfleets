@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bell, Clock, Hand, KeyRound, Package } from 'lucide-react';
+import { Bell, ChevronRight, Clock, Hand, KeyRound, Package } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api } from '../api';
+import { splitFolder } from '../folders';
 import { ParamForm } from '../components/ParamForm';
 import { RunTable } from '../components/RunTable';
 import { ScheduleList } from '../components/ScheduleList';
@@ -30,10 +31,27 @@ export function RunbookDetail() {
     },
   });
 
+  const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, staleTime: 30_000 });
+  const project = projects.data?.find((p) => p.namespace === ns);
+  const crumbs = [
+    { label: 'Runbooks', to: '/' },
+    ...((projects.data?.length ?? 0) > 1 ? [{ label: project?.name ?? ns, to: `/?project=${encodeURIComponent(ns)}` }] : []),
+    ...splitFolder(rb.data?.folder).map((part, i, parts) => {
+      const q = new URLSearchParams({ ...((projects.data?.length ?? 0) > 1 ? { project: ns } : {}), folder: parts.slice(0, i + 1).join('/') });
+      return { label: part, to: `/?${q}` };
+    }),
+  ];
   const back = (
-    <Link to="/" className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-ink-50">
-      <ArrowLeft className="size-4" aria-hidden /> Runbooks
-    </Link>
+    <nav aria-label="Breadcrumb" className="mb-3 flex flex-wrap items-center gap-1 text-sm text-ink-500 dark:text-ink-400">
+      {crumbs.map((c, i) => (
+        <span key={c.to} className="flex items-center gap-1">
+          {i > 0 && <ChevronRight className="size-3.5 text-ink-300 dark:text-ink-600" aria-hidden />}
+          <Link to={c.to} className="hover:text-ink-900 hover:underline dark:hover:text-ink-50">
+            {c.label}
+          </Link>
+        </span>
+      ))}
+    </nav>
   );
 
   if (rb.isPending) return <Loading />;

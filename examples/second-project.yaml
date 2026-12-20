@@ -1,0 +1,66 @@
+# A second project: a namespace with runbooks of its own. The annotations give
+# it a name and a description in the catalog; without them, the namespace name
+# is shown. Apply with: kubectl apply -f examples/second-project.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: taskfleets-platform
+  annotations:
+    taskfleets.com/project-name: Platform
+    taskfleets.com/project-description: Shared databases and certificates. These runbooks only print what they would do.
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: backup-postgres
+  namespace: taskfleets-platform
+spec:
+  folder: database/backups
+  description: Pretends to take a backup of a Postgres database.
+  tags: [example, postgres]
+  params:
+    - name: database
+      type: choice
+      choices: [app, billing, auth]
+  script: |
+    echo "pg_dump $TF_PARAM_DATABASE > /backups/$TF_PARAM_DATABASE-$(date +%F).sql"
+    sleep 2
+    echo "backup done"
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: vacuum-postgres
+  namespace: taskfleets-platform
+spec:
+  folder: database/maintenance
+  description: Pretends to vacuum and analyze a Postgres database.
+  tags: [example, postgres]
+  params:
+    - name: database
+      type: choice
+      choices: [app, billing, auth]
+  script: |
+    echo "VACUUM (ANALYZE) on $TF_PARAM_DATABASE"
+    sleep 2
+    echo "done"
+---
+apiVersion: taskfleets.com/v1alpha1
+kind: Runbook
+metadata:
+  name: renew-certificate
+  namespace: taskfleets-platform
+spec:
+  folder: security
+  description: Pretends to renew a TLS certificate. Needs approval.
+  tags: [example, tls]
+  approval:
+    required: true
+  params:
+    - name: domain
+      required: true
+      pattern: "^[a-z0-9.-]+$"
+  script: |
+    echo "renewing the certificate of $TF_PARAM_DOMAIN"
+    sleep 2
+    echo "renewed"

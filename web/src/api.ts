@@ -1,4 +1,4 @@
-import type { Approval, Me, ScheduleSummary, RunbookDetail, RunbookSummary, RunDetail, RunSummary } from './types';
+import type { Approval, Me, Project, ScheduleSummary, RunbookDetail, RunbookSummary, RunDetail, RunSummary } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -28,6 +28,7 @@ export const api = {
   me: () => request<Me>('GET', '/api/me'),
   login: (username: string, password: string) => request<Me>('POST', '/api/login', { username, password }),
   logout: () => request<void>('POST', '/api/logout'),
+  projects: () => request<Project[]>('GET', '/api/projects'),
   runbooks: () => request<RunbookSummary[]>('GET', '/api/runbooks'),
   runbook: (ns: string, name: string) => request<RunbookDetail>('GET', `/api/runbooks/${enc(ns)}/${enc(name)}`),
   startRun: (ns: string, name: string, params: Record<string, string>) =>

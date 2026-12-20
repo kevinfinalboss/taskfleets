@@ -76,6 +76,14 @@ type RunbookSpec struct {
 	// +optional
 	Description string `json:"description,omitempty"`
 
+	// Folder places the runbook in the catalog, such as "database/backups".
+	// Slashes nest folders. It only organizes the UI: permissions come from
+	// the namespace, which the UI shows as the project.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9 ._-]*(/[A-Za-z0-9][A-Za-z0-9 ._-]*)*$`
+	Folder string `json:"folder,omitempty"`
+
 	// Tags group runbooks in the catalog.
 	// +optional
 	Tags []string `json:"tags,omitempty"`

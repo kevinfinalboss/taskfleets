@@ -26,6 +26,7 @@ export interface RunbookSummary {
   namespace: string;
   name: string;
   description: string;
+  folder?: string;
   tags: string[];
   paramCount: number;
   lastRunName?: string;
@@ -57,6 +58,13 @@ export interface RunbookDetail extends RunbookSummary {
   notify: { channel: string; on: string[] }[];
   schedules: ScheduleSummary[];
   canRun: boolean;
+}
+
+export interface Project {
+  namespace: string;
+  name: string;
+  description?: string;
+  runbooks: number;
 }
 
 export interface Decision {

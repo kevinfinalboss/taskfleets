@@ -1,11 +1,13 @@
 # Example runbooks. Apply them to a namespace, then start runs with
-# examples/runs.yaml or your own Run objects.
+# examples/runs.yaml or your own Run objects. second-project.yaml adds
+# another namespace, shown as a separate project in the catalog.
 ---
 apiVersion: taskfleets.com/v1alpha1
 kind: Runbook
 metadata:
   name: hello
 spec:
+  folder: basics
   description: Says hello, to show parameters reaching the script.
   tags: [example]
   params:
@@ -53,6 +55,7 @@ kind: Runbook
 metadata:
   name: list-pods
 spec:
+  folder: kubernetes
   description: Lists the pods of this namespace with kubectl.
   tags: [example, kubernetes]
   serviceAccountName: pod-reader
@@ -64,6 +67,7 @@ kind: Runbook
 metadata:
   name: always-fails
 spec:
+  folder: basics/failures
   description: Exits with code 3, to show how failures look.
   tags: [example]
   script: |
@@ -75,6 +79,7 @@ kind: Runbook
 metadata:
   name: too-slow
 spec:
+  folder: basics/failures
   description: Sleeps past its timeout, to show timeouts.
   tags: [example]
   timeoutSeconds: 5
@@ -86,6 +91,7 @@ kind: Runbook
 metadata:
   name: countdown
 spec:
+  folder: basics
   description: Counts down slowly, to show logs arriving live.
   tags: [example]
   params:
@@ -108,6 +114,7 @@ kind: Runbook
 metadata:
   name: restart-deployment
 spec:
+  folder: kubernetes/deployments
   description: Pretends to restart a deployment. Someone else has to approve each run first.
   tags: [example, approval]
   params:

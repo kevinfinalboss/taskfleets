@@ -49,6 +49,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
 
+	mux.Handle("GET /api/projects", s.authed(s.listProjects))
 	mux.Handle("GET /api/runbooks", s.authed(s.listRunbooks))
 	mux.Handle("GET /api/runbooks/{ns}/{name}", s.authed(s.getRunbook))
 	mux.Handle("POST /api/runbooks/{ns}/{name}/runs", s.authed(s.startRun))
@@ -168,6 +169,7 @@ type RunbookSummary struct {
 	Namespace    string        `json:"namespace"`
 	Name         string        `json:"name"`
 	Description  string        `json:"description"`
+	Folder       string        `json:"folder,omitempty"`
 	Tags         []string      `json:"tags"`
 	ParamCount   int           `json:"paramCount"`
 	LastRunName  string        `json:"lastRunName,omitempty"`
@@ -201,6 +203,7 @@ func summarize(rb *tfv1.Runbook) RunbookSummary {
 		Namespace:    rb.Namespace,
 		Name:         rb.Name,
 		Description:  rb.Spec.Description,
+		Folder:       rb.Spec.Folder,
 		Tags:         tags,
 		ParamCount:   len(rb.Spec.Params),
 		LastRunName:  rb.Status.LastRunName,

@@ -94,7 +94,9 @@ today I am happy
 
 More in [`examples/`](examples/): a runbook that uses `kubectl` through its own
 read-only service account, one that fails, one that times out, one that needs
-approval, and a schedule.
+approval, and a schedule, organized in folders.
+[`examples/second-project.yaml`](examples/second-project.yaml) adds a second
+project.
 
 ### Runbook fields
 
@@ -107,11 +109,36 @@ approval, and a schedule.
 | `serviceAccountName` | Account the pod runs as. Without one, no API token is mounted. |
 | `timeoutSeconds` | Stops the run after this long. Default 600. |
 | `historyLimit` | Finished runs kept. Default 20. |
+| `folder` | Where it sits in the catalog, such as `database/backups`. Slashes nest folders. |
 | `approval.required` | Hold each run until someone approves or rejects it. |
 | `approval.approvers` | Users who may decide, besides admins. Nobody approves their own run. |
 | `notify` | List of `{channel, on}`: a channel from the config file and the events to send (`AwaitingApproval`, `Succeeded`, `Failed`). |
 
 Every pod also gets `TF_RUN` and `TF_RUNBOOK`.
+
+### Projects and folders
+
+The catalog groups runbooks in two levels:
+
+- **Projects are namespaces.** A namespace already holds a runbook's service
+  account, its runs and its schedules, so it is also the project the catalog
+  shows. Name and describe it with annotations, or the namespace name is used:
+
+  ```yaml
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: platform
+    annotations:
+      taskfleets.com/project-name: Platform
+      taskfleets.com/project-description: Shared databases and certificates.
+  ```
+
+- **Folders organize a project.** Set `folder` on a runbook, like
+  `database/backups`; slashes make subfolders. Folders only change how the
+  catalog looks, never who can run what.
+
+Tags still filter across folders, for things like `postgres` or `read-only`.
 
 ### Approvals
 
@@ -158,7 +185,7 @@ any other run.
 
 The same binary serves the UI and its JSON API on `:8080`:
 
-- **Runbooks**: the catalog, with search and tags.
+- **Runbooks**: the catalog, by project and folder, with search and tags.
 - **Run form**: one field per parameter, checked as you type and again on the
   server, so a bad value never becomes a failed run.
 - **Live logs**: lines stream from the pod as it runs.
