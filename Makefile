@@ -91,7 +91,7 @@ ui: ## Build the web UI into internal/web/dist, where the binary embeds it.
 	cd web && npm ci && npm run build
 
 .PHONY: ui-dev
-ui-dev: ## Serve the UI with hot reload, proxying /api to a local taskfleets on :8080.
+ui-dev: ## Serve the UI with hot reload, proxying /api to TASKFLEETS_API (default a local taskfleets on :8080).
 	cd web && npm run dev
 
 .PHONY: build

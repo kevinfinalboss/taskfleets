@@ -10,6 +10,6 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
-    proxy: { '/api': 'http://localhost:8080' },
+    proxy: { '/api': process.env.TASKFLEETS_API ?? 'http://localhost:8080' },
   },
 });

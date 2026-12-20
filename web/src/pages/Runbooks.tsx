@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Folder, FolderOpen, Layers, Search } from 'lucide-react';
+import { ChevronRight, Folder, FolderOpen, Layers, Search, SlidersHorizontal } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { api } from '../api';
-import { PhaseDot } from '../components/PhaseBadge';
+import { PhaseBadge } from '../components/PhaseBadge';
 import { Empty, ErrorNote, Loading, PageHeader, Tag } from '../components/ui';
 import { folderTree, inFolder, splitFolder, type FolderNode } from '../folders';
 import type { Project, RunbookSummary } from '../types';
@@ -18,15 +18,23 @@ function matches(rb: RunbookSummary, q: string, tag: string) {
     .every((w) => hay.includes(w));
 }
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
 const sideItem = (active: boolean) =>
-  `flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
+  `flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors ${
     active
-      ? 'bg-ink-100 font-medium text-ink-900 dark:bg-ink-800 dark:text-ink-50'
-      : 'text-ink-600 hover:bg-ink-100/60 hover:text-ink-900 dark:text-ink-400 dark:hover:bg-ink-850 dark:hover:text-ink-100'
+      ? 'bg-signal-500/10 font-medium text-signal-700 dark:text-signal-400'
+      : 'text-ink-600 hover:bg-ink-100 hover:text-ink-900 dark:text-ink-300 dark:hover:bg-ink-800 dark:hover:text-ink-50'
   }`;
 
-function Count({ n }: { n: number }) {
-  return <span className="ml-auto text-xs text-ink-400 tabular-nums">{n}</span>;
+function Count({ n, active }: { n: number; active?: boolean }) {
+  return (
+    <span className={`ml-auto text-xs tabular-nums ${active ? 'text-signal-600 dark:text-signal-400' : 'text-ink-400'}`}>{n}</span>
+  );
+}
+
+function parentOf(path: string) {
+  return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 }
 
 function FolderTree({
@@ -41,10 +49,10 @@ function FolderTree({
   depth?: number;
 }) {
   return (
-    <ul className={depth ? 'ml-3 border-l border-ink-200 pl-1.5 dark:border-ink-800' : ''}>
+    <ul className={depth ? 'mt-0.5 ml-4 border-l border-ink-200 pl-1.5 dark:border-ink-700' : 'mt-0.5'}>
       {nodes.map((n) => {
         const active = selected === n.path;
-        const open = selected === n.path || selected.startsWith(`${n.path}/`);
+        const open = active || selected.startsWith(`${n.path}/`);
         const Icon = open ? FolderOpen : Folder;
         return (
           <li key={n.path}>
@@ -55,9 +63,9 @@ function FolderTree({
               aria-expanded={n.children.length ? open : undefined}
               className={sideItem(active)}
             >
-              <Icon className="size-4 shrink-0 text-ink-400" aria-hidden />
+              <Icon className="size-4 shrink-0 opacity-60" aria-hidden />
               <span className="truncate">{n.name}</span>
-              <Count n={n.count} />
+              <Count n={n.count} active={active} />
             </button>
             {open && n.children.length > 0 && (
               <FolderTree nodes={n.children} selected={selected} onSelect={onSelect} depth={depth + 1} />
@@ -69,48 +77,51 @@ function FolderTree({
   );
 }
 
-function parentOf(path: string) {
-  return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+function RunbookCard({ rb }: { rb: RunbookSummary }) {
+  const f = splitFolder(rb.folder).join(' / ');
+  return (
+    <Link
+      to={`/runbooks/${rb.namespace}/${rb.name}`}
+      className="group flex h-full flex-col rounded-xl border border-ink-200 bg-white p-5 transition hover:border-signal-500/50 hover:shadow-[0_2px_12px_-4px] hover:shadow-signal-500/20 dark:border-ink-800 dark:bg-ink-900 dark:hover:border-signal-500/40"
+    >
+      <span className="flex min-h-5 items-center gap-1.5 text-xs text-ink-400">
+        {f && (
+          <>
+            <Folder className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">{f}</span>
+          </>
+        )}
+      </span>
+      <span className="mt-1.5 font-semibold text-ink-900 group-hover:text-signal-700 dark:text-ink-50 dark:group-hover:text-signal-400">
+        {rb.name}
+      </span>
+      <span className="mt-1 line-clamp-2 flex-1 text-sm text-ink-500 dark:text-ink-400">
+        {rb.description || <span className="italic">No description</span>}
+      </span>
+      <span className="mt-4 flex flex-wrap items-center gap-1.5">
+        {rb.lastRunPhase ? (
+          <PhaseBadge phase={rb.lastRunPhase} />
+        ) : (
+          <span className="rounded-full border border-dashed border-ink-300 px-2 py-0.5 text-xs text-ink-400 dark:border-ink-700">Never run</span>
+        )}
+        <span className="ml-auto flex flex-wrap justify-end gap-1.5">
+          {rb.tags.map((t) => (
+            <Tag key={t}>{t}</Tag>
+          ))}
+        </span>
+      </span>
+    </Link>
+  );
 }
 
-function RunbookList({ runbooks, folder }: { runbooks: RunbookSummary[]; folder: string }) {
+function CardGrid({ runbooks }: { runbooks: RunbookSummary[] }) {
   return (
-    <ul className="divide-y divide-ink-100 overflow-hidden rounded-xl border border-ink-200 bg-white dark:divide-ink-800 dark:border-ink-800 dark:bg-ink-900">
-      {runbooks.map((rb) => {
-        const f = splitFolder(rb.folder).join('/');
-        // the path below the folder being looked at, if any
-        const rest = folder ? f.slice(folder.length + 1) : f;
-        return (
-          <li key={`${rb.namespace}/${rb.name}`}>
-            <Link
-              to={`/runbooks/${rb.namespace}/${rb.name}`}
-              className="group flex items-start gap-4 px-5 py-4 transition-colors hover:bg-ink-50 dark:hover:bg-ink-850"
-            >
-              <span className="mt-2">
-                <PhaseDot phase={rb.lastRunPhase} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-baseline gap-x-2">
-                  {rest && (
-                    <span className="text-sm text-ink-400">
-                      {rest.split('/').join(' / ')} /
-                    </span>
-                  )}
-                  <span className="font-medium text-ink-900 group-hover:text-signal-700 dark:text-ink-50 dark:group-hover:text-signal-400">
-                    {rb.name}
-                  </span>
-                </span>
-                {rb.description && <span className="mt-0.5 block text-sm text-ink-500 dark:text-ink-400">{rb.description}</span>}
-              </span>
-              <span className="hidden shrink-0 flex-wrap justify-end gap-1.5 sm:flex">
-                {rb.tags.map((t) => (
-                  <Tag key={t}>{t}</Tag>
-                ))}
-              </span>
-            </Link>
-          </li>
-        );
-      })}
+    <ul className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+      {runbooks.map((rb) => (
+        <li key={`${rb.namespace}/${rb.name}`}>
+          <RunbookCard rb={rb} />
+        </li>
+      ))}
     </ul>
   );
 }
@@ -154,11 +165,20 @@ export function Runbooks() {
 
   const current = projectList.find((p) => p.namespace === project);
   const title = many && current ? current.name : 'Runbooks';
+  const subtitle =
+    many && current
+      ? current.description || plural(current.runbooks, 'runbook', 'runbooks')
+      : many
+        ? `${plural(all.length, 'runbook', 'runbooks')} in ${plural(projectList.length, 'project', 'projects')}`
+        : all.length
+          ? plural(all.length, 'runbook', 'runbooks')
+          : '';
+  const filtered = q || tag;
 
   return (
     <>
       <PageHeader title={title} />
-      {many && current?.description && <p className="-mt-5 mb-8 max-w-2xl text-ink-600 dark:text-ink-300">{current.description}</p>}
+      {subtitle && <p className="-mt-6 mb-8 max-w-3xl text-ink-500 dark:text-ink-400">{subtitle}</p>}
       {runbooks.isPending && <Loading />}
       {runbooks.error && <ErrorNote error={runbooks.error} />}
       {runbooks.data && all.length === 0 && (
@@ -168,44 +188,48 @@ export function Runbooks() {
         </Empty>
       )}
       {all.length > 0 && (
-        <div className={many || tree.length ? 'grid gap-8 lg:grid-cols-[13rem_minmax(0,1fr)]' : ''}>
+        <div className={many || tree.length ? 'grid items-start gap-8 lg:grid-cols-[16rem_minmax(0,1fr)]' : ''}>
           {(many || tree.length > 0) && (
-            <aside className="space-y-6 lg:sticky lg:top-8 lg:self-start">
+            <aside className="space-y-5 rounded-xl border border-ink-200 bg-white p-3 lg:sticky lg:top-8 dark:border-ink-800 dark:bg-ink-900">
               {many && (
                 <nav aria-label="Projects">
-                  <h2 className="mb-1.5 px-2 text-xs font-medium tracking-wide text-ink-400 uppercase">Projects</h2>
+                  <h2 className="mb-1 px-2.5 pt-1 text-[11px] font-semibold tracking-wider text-ink-400 uppercase">Projects</h2>
                   <ul>
                     <li>
                       <button type="button" onClick={() => go({ project: '' })} aria-current={!project ? 'true' : undefined} className={sideItem(!project)}>
-                        <Layers className="size-4 shrink-0 text-ink-400" aria-hidden />
+                        <Layers className="size-4 shrink-0 opacity-60" aria-hidden />
                         All projects
-                        <Count n={all.length} />
+                        <Count n={all.length} active={!project} />
                       </button>
                     </li>
-                    {projectList.map((p) => (
-                      <li key={p.namespace}>
-                        <button
-                          type="button"
-                          onClick={() => go({ project: p.namespace })}
-                          aria-current={project === p.namespace ? 'true' : undefined}
-                          className={sideItem(project === p.namespace)}
-                          title={p.name === p.namespace ? p.namespace : `${p.name} (${p.namespace})`}
-                        >
-                          <span className="truncate">{p.name}</span>
-                          <Count n={p.runbooks} />
-                        </button>
-                      </li>
-                    ))}
+                    {projectList.map((p) => {
+                      const active = project === p.namespace;
+                      return (
+                        <li key={p.namespace}>
+                          <button
+                            type="button"
+                            onClick={() => go({ project: p.namespace })}
+                            aria-current={active ? 'true' : undefined}
+                            className={sideItem(active)}
+                            title={p.name === p.namespace ? p.namespace : `${p.name} (${p.namespace})`}
+                          >
+                            <span className={`size-2 shrink-0 rounded-sm ${active ? 'bg-signal-500' : 'bg-ink-300 dark:bg-ink-600'}`} aria-hidden />
+                            <span className="truncate">{p.name}</span>
+                            <Count n={p.runbooks} active={active} />
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </nav>
               )}
               {tree.length > 0 && (
-                <nav aria-label="Folders">
-                  <h2 className="mb-1.5 px-2 text-xs font-medium tracking-wide text-ink-400 uppercase">Folders</h2>
+                <nav aria-label="Folders" className={many ? 'border-t border-ink-100 pt-4 dark:border-ink-800' : ''}>
+                  <h2 className="mb-1 px-2.5 pt-1 text-[11px] font-semibold tracking-wider text-ink-400 uppercase">Folders</h2>
                   <button type="button" onClick={() => go({ folder: '' })} aria-current={!folder ? 'true' : undefined} className={sideItem(!folder)}>
-                    <FolderOpen className="size-4 shrink-0 text-ink-400" aria-hidden />
+                    <FolderOpen className="size-4 shrink-0 opacity-60" aria-hidden />
                     Everything
-                    <Count n={inProject.length} />
+                    <Count n={inProject.length} active={!folder} />
                   </button>
                   <FolderTree nodes={tree} selected={folder} onSelect={(f) => go({ folder: f })} />
                 </nav>
@@ -214,6 +238,40 @@ export function Runbooks() {
           )}
 
           <div className="min-w-0">
+            <div className="mb-6 space-y-3">
+              <label className="relative block">
+                <span className="sr-only">Search runbooks</span>
+                <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-ink-400" aria-hidden />
+                <input
+                  type="search"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Search by name, folder, description or tag"
+                  className="w-full rounded-xl border border-ink-200 bg-white py-2.5 pr-3 pl-10 text-sm shadow-xs placeholder:text-ink-400 focus:border-signal-500 focus:ring-2 focus:ring-signal-500/20 focus:outline-none dark:border-ink-800 dark:bg-ink-900"
+                />
+              </label>
+              {tags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by tag">
+                  <SlidersHorizontal className="mr-1 size-3.5 text-ink-400" aria-hidden />
+                  {tags.map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      aria-pressed={tag === t}
+                      onClick={() => setTag(tag === t ? '' : t)}
+                      className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                        tag === t
+                          ? 'border-signal-500 bg-signal-500/10 text-signal-700 dark:text-signal-400'
+                          : 'border-ink-200 bg-white text-ink-600 hover:border-ink-300 dark:border-ink-800 dark:bg-ink-900 dark:text-ink-400 dark:hover:border-ink-700'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {folder && (
               <nav aria-label="Folder path" className="mb-4 flex flex-wrap items-center gap-1 text-sm text-ink-500 dark:text-ink-400">
                 <button type="button" onClick={() => go({ folder: '' })} className="hover:text-ink-900 hover:underline dark:hover:text-ink-50">
@@ -240,64 +298,33 @@ export function Runbooks() {
               </nav>
             )}
 
-            <div className="mb-5 flex flex-wrap items-center gap-3">
-              <label className="relative min-w-60 flex-1">
-                <span className="sr-only">Search runbooks</span>
-                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-400" aria-hidden />
-                <input
-                  type="search"
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                  placeholder="Search by name, folder, description or tag"
-                  className="w-full rounded-lg border border-ink-200 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-ink-400 focus:border-signal-500 focus:outline-none dark:border-ink-800 dark:bg-ink-900"
-                />
-              </label>
-              {tags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by tag">
-                  {tags.map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      aria-pressed={tag === t}
-                      onClick={() => setTag(tag === t ? '' : t)}
-                      className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                        tag === t
-                          ? 'border-signal-500 bg-signal-500/10 text-signal-700 dark:text-signal-400'
-                          : 'border-ink-200 text-ink-600 hover:border-ink-300 dark:border-ink-800 dark:text-ink-400 dark:hover:border-ink-700'
-                      }`}
-                    >
-                      {t}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
             {shown.length === 0 ? (
-              <Empty title="No runbook matches">Try another word, or clear the tag filter.</Empty>
+              <Empty title="No runbook matches">
+                {filtered ? 'Try another word, or clear the tag filter.' : 'This folder is empty.'}
+              </Empty>
             ) : many && !project ? (
-              <div className="space-y-8">
+              <div className="space-y-10">
                 {projectList
                   .map((p) => ({ p, items: shown.filter((rb) => rb.namespace === p.namespace) }))
                   .filter(({ items }) => items.length > 0)
                   .map(({ p, items }) => (
                     <section key={p.namespace} aria-labelledby={`project-${p.namespace}`}>
-                      <h2 id={`project-${p.namespace}`} className="mb-2 flex items-baseline gap-2">
+                      <h2 id={`project-${p.namespace}`} className="mb-3 flex items-baseline gap-2">
                         <button
                           type="button"
                           onClick={() => go({ project: p.namespace })}
-                          className="font-semibold text-ink-900 hover:underline dark:text-ink-50"
+                          className="text-lg font-semibold text-ink-900 hover:underline dark:text-ink-50"
                         >
                           {p.name}
                         </button>
-                        {p.name !== p.namespace && <span className="font-mono text-xs text-ink-400">{p.namespace}</span>}
+                        <span className="text-sm text-ink-400">{plural(items.length, 'runbook', 'runbooks')}</span>
                       </h2>
-                      <RunbookList runbooks={items} folder="" />
+                      <CardGrid runbooks={items} />
                     </section>
                   ))}
               </div>
             ) : (
-              <RunbookList runbooks={shown} folder={folder} />
+              <CardGrid runbooks={shown} />
             )}
           </div>
         </div>

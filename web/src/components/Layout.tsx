@@ -42,7 +42,7 @@ export function Layout() {
 
   if (me.isPending) {
     return (
-      <div className="mx-auto max-w-5xl p-10">
+      <div className="mx-auto max-w-7xl p-10">
         <Loading />
       </div>
     );
@@ -120,7 +120,7 @@ export function Layout() {
               This is a demo. Runs are simulated and nothing is executed.
             </div>
           )}
-          <main className="mx-auto max-w-5xl px-5 py-8 md:px-10 md:py-12">
+          <main className="mx-auto max-w-7xl px-5 py-8 md:px-10 md:py-12">
             <Outlet />
           </main>
         </div>
