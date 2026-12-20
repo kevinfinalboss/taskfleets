@@ -2,6 +2,7 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 import { Layout } from './components/Layout';
 import { Empty } from './components/ui';
 import { Approvals } from './pages/Approvals';
+import { Audit } from './pages/Audit';
 import { EditRunbook } from './pages/EditRunbook';
 import { Login } from './pages/Login';
 import { RunbookDetail } from './pages/RunbookDetail';
@@ -26,6 +27,9 @@ const router = createBrowserRouter([
       { path: 'approvals', element: <Approvals /> },
       { path: 'schedules', element: <Schedules /> },
       { path: 'webhooks', element: <Webhooks /> },
+      { path: 'webhooks/:ns/:name/edit', element: <EditRunbook kind="webhook" /> },
+      { path: 'projects/:ns/new-webhook', element: <EditRunbook kind="webhook" /> },
+      { path: 'audit', element: <Audit /> },
       { path: 'tokens', element: <Tokens /> },
       { path: '*', element: <Empty title="Nothing here">This page does not exist.</Empty> },
     ],

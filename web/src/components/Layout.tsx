@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, CalendarClock, Hand, History, KeyRound, LogOut, Moon, Sun, Webhook } from 'lucide-react';
+import { BookOpen, CalendarClock, Hand, History, KeyRound, LogOut, Moon, ScrollText, Sun, Webhook } from 'lucide-react';
 import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router';
 import { api, ApiError } from '../api';
 import { SessionContext } from '../session';
@@ -22,6 +22,7 @@ const nav = [
   { to: '/approvals', label: 'Approvals', icon: Hand, end: false },
   { to: '/schedules', label: 'Schedules', icon: CalendarClock, end: false },
   { to: '/webhooks', label: 'Webhooks', icon: Webhook, end: false },
+  { to: '/audit', label: 'Audit', icon: ScrollText, end: false, adminOnly: true },
 ];
 
 export function Layout() {
@@ -64,7 +65,7 @@ export function Layout() {
             <span className="hidden text-[15px] font-semibold tracking-tight text-ink-900 sm:inline dark:text-ink-50">taskfleets</span>
           </a>
           <nav className="flex gap-1 md:flex-col" aria-label="Main">
-            {nav.map(({ to, label, icon: Icon, end }) => (
+            {nav.filter((n) => !n.adminOnly || me.data.audit).map(({ to, label, icon: Icon, end }) => (
               <NavLink
                 key={to}
                 to={to}

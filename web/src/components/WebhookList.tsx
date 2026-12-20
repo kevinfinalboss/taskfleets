@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, KeyRound } from 'lucide-react';
+import { Check, Copy, KeyRound, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api';
@@ -84,6 +84,52 @@ function TokenButton({ hook, onToken }: { hook: WebhookSummary; onToken: (t: Web
   );
 }
 
+const small =
+  'inline-flex items-center gap-1.5 rounded-lg border border-ink-200 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-ink-700 hover:bg-ink-50 disabled:opacity-50 dark:border-ink-700 dark:text-ink-200 dark:hover:bg-ink-800';
+
+/** Edit, and for webhooks not in Git, suspend and delete. */
+function Manage({ hook }: { hook: WebhookSummary }) {
+  const qc = useQueryClient();
+  const done = () => {
+    qc.invalidateQueries({ queryKey: ['webhooks'] });
+    qc.invalidateQueries({ queryKey: ['runbook', hook.namespace, hook.runbook] });
+  };
+  const suspend = useMutation({ mutationFn: () => api.setWebhookSuspended(hook.namespace, hook.name, !hook.suspended), onSuccess: done });
+  const remove = useMutation({ mutationFn: () => api.deleteWebhook(hook.namespace, hook.name), onSuccess: done });
+  const error = suspend.error ?? remove.error;
+  return (
+    <>
+      <Link to={`/webhooks/${hook.namespace}/${hook.name}/edit`} className={small}>
+        <Pencil className="size-3.5" aria-hidden /> Edit<span className="sr-only"> {hook.name}</span>
+      </Link>
+      {!hook.gitPath && (
+        <>
+          <button type="button" className={small} disabled={suspend.isPending} onClick={() => suspend.mutate()}>
+            {hook.suspended ? <Play className="size-3.5" aria-hidden /> : <Pause className="size-3.5" aria-hidden />}
+            {hook.suspended ? 'Resume' : 'Suspend'}
+            <span className="sr-only"> {hook.name}</span>
+          </button>
+          <button
+            type="button"
+            className={`${small} hover:border-rose-500/40 hover:text-rose-700 dark:hover:text-rose-400`}
+            disabled={remove.isPending}
+            onClick={() => {
+              if (confirm(`Delete webhook ${hook.name}? Callers using it will get 401.`)) remove.mutate();
+            }}
+          >
+            <Trash2 className="size-3.5" aria-hidden /> Delete<span className="sr-only"> {hook.name}</span>
+          </button>
+        </>
+      )}
+      {error && (
+        <div className="mt-2 w-full text-left">
+          <ErrorNote error={error} />
+        </div>
+      )}
+    </>
+  );
+}
+
 export function WebhookList({ hooks, showRunbook = true }: { hooks: WebhookSummary[]; showRunbook?: boolean }) {
   return (
     <ul className="divide-y divide-ink-100 rounded-xl border border-ink-200 bg-white dark:divide-ink-800 dark:border-ink-800 dark:bg-ink-900">
@@ -135,8 +181,9 @@ function WebhookRow({ h, showRunbook }: { h: WebhookSummary; showRunbook: boolea
               )}
             </div>
             {h.canManage && (
-              <div className="w-full sm:w-auto">
+              <div className="flex w-full flex-wrap gap-2 sm:w-auto">
                 <TokenButton hook={h} onToken={setToken} />
+                <Manage hook={h} />
               </div>
             )}
           </div>

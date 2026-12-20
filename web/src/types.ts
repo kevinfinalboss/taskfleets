@@ -13,7 +13,29 @@ export interface Param {
   required?: boolean;
   default?: string;
   choices?: string[];
+  /** The choices are listed from the cluster when the form opens. */
+  choicesFrom?: { kubernetes: { apiVersion?: string; resource: string; namespace?: string; labelSelector?: string } };
   pattern?: string;
+}
+
+export interface Choices {
+  choices: string[];
+  /** The param to fill in first, when the choices depend on it. */
+  waiting?: string;
+}
+
+export interface Concurrency {
+  policy: 'Allow' | 'Forbid' | 'Queue';
+  keyParams?: string[];
+}
+
+export interface AuditEntry {
+  time: string;
+  user?: string;
+  action: string;
+  target?: string;
+  outcome: 'ok' | 'denied' | string;
+  details?: Record<string, string>;
 }
 
 export interface Me {
@@ -22,6 +44,8 @@ export interface Me {
   demo: boolean;
   /** Whether the user can make personal API tokens. */
   tokens: boolean;
+  /** Whether the user can read some of the audit log. */
+  audit: boolean;
 }
 
 export interface RunbookSummary {
@@ -59,6 +83,7 @@ export interface RunbookDetail extends RunbookSummary {
   historyLimit: number;
   runs: RunSummary[];
   approval?: { required: boolean; approvers?: string[] };
+  concurrency?: Concurrency;
   canEdit: boolean;
   git?: RunbookGit;
   notify: { channel: string; on: string[] }[];
@@ -198,6 +223,7 @@ export interface Source {
 export interface SaveResult {
   pullRequest?: PullRequest;
   runbook?: { namespace: string; name: string };
+  webhook?: { namespace: string; name: string };
 }
 
 export interface Decision {

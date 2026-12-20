@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, ChevronRight, Clock, GitBranch, Hand, KeyRound, Package, Pencil } from 'lucide-react';
+import { Bell, ChevronRight, Clock, GitBranch, Hand, KeyRound, Layers, Package, Pencil } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api } from '../api';
 import { splitFolder } from '../folders';
@@ -92,8 +92,18 @@ export function RunbookDetail() {
               </span>
             </p>
           )}
+          {r.concurrency && r.concurrency.policy !== 'Allow' && (
+            <p className="-mt-2 mb-5 flex gap-2 rounded-lg bg-signal-500/8 px-3 py-2 text-sm text-signal-800 dark:text-signal-300">
+              <Layers className="mt-0.5 size-4 shrink-0" aria-hidden />
+              <span>
+                One run at a time
+                {r.concurrency.keyParams?.length ? ` for each ${r.concurrency.keyParams.join(' and ')}` : ''}:{' '}
+                {r.concurrency.policy === 'Queue' ? 'a new run waits for the one going.' : 'a new run is refused while one is going.'}
+              </span>
+            </p>
+          )}
           {r.canRun ? (
-            <ParamForm params={r.params} onSubmit={(values, secrets) => start.mutate({ values, secrets })} pending={start.isPending} error={start.error} />
+            <ParamForm runbook={r} params={r.params} onSubmit={(values, secrets) => start.mutate({ values, secrets })} pending={start.isPending} error={start.error} />
           ) : (
             <p className="text-sm text-ink-500 dark:text-ink-400">You can look, but your role does not let you start runs.</p>
           )}

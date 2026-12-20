@@ -1,6 +1,8 @@
 import type {
   APIToken,
   Approval,
+  AuditEntry,
+  Choices,
   Me,
   Project,
   RunbookDetail,
@@ -73,7 +75,20 @@ export const api = {
     request<SaveResult>('POST', `/api/projects/${enc(ns)}/runbooks`, body),
   logsUrl: (ns: string, name: string, step?: string) =>
     `/api/runs/${enc(ns)}/${enc(name)}/logs${step ? `?step=${enc(step)}` : ''}`,
+  choices: (ns: string, name: string, param: string, values: Record<string, string>) => {
+    const q = new URLSearchParams(Object.entries(values).filter(([, v]) => v !== ''));
+    return request<Choices>('GET', `/api/runbooks/${enc(ns)}/${enc(name)}/params/${enc(param)}/choices${q.size ? `?${q}` : ''}`);
+  },
+  audit: (project?: string) => request<AuditEntry[]>('GET', `/api/audit${project ? `?project=${enc(project)}` : ''}`),
   webhooks: () => request<WebhookSummary[]>('GET', '/api/webhooks'),
+  webhookSource: (ns: string, name: string) => request<Source>('GET', `/api/webhooks/${enc(ns)}/${enc(name)}/source`),
+  saveWebhookSource: (ns: string, name: string, body: { yaml: string; message: string; sha?: string }) =>
+    request<SaveResult>('PUT', `/api/webhooks/${enc(ns)}/${enc(name)}/source`, body),
+  createWebhook: (ns: string, body: { yaml: string; message: string }) =>
+    request<SaveResult>('POST', `/api/projects/${enc(ns)}/webhooks`, body),
+  deleteWebhook: (ns: string, name: string) => request<void>('DELETE', `/api/webhooks/${enc(ns)}/${enc(name)}`),
+  setWebhookSuspended: (ns: string, name: string, suspend: boolean) =>
+    request<void>('POST', `/api/webhooks/${enc(ns)}/${enc(name)}/${suspend ? 'suspend' : 'resume'}`, {}),
   webhookToken: (ns: string, name: string) => request<WebhookToken>('POST', `/api/webhooks/${enc(ns)}/${enc(name)}/token`, {}),
   tokens: () => request<APIToken[]>('GET', '/api/tokens'),
   createToken: (name: string) => request<APIToken & { token: string }>('POST', '/api/tokens', { name }),
